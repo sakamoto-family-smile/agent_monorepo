@@ -1,0 +1,179 @@
+"""固定パネルと再実行の定期処理の中身 (PROPOSAL-0018 §4.5)。
+
+- パネル (毎週 PANEL_TIME): `panel.json` の全銘柄を 1 件ずつ分析する。LINE には送らない (run_kind=panel)。
+  再実行の対象の銘柄は、今の四半期の入力をまだ保存していなければ、この分析の入力を保存する
+- 再実行 (毎週 REPLAY_TIME): 保存した入力のまま分析し直す (run_kind=replay)
+
+利用者の分析を待たせすぎないよう、1 件ずつ同時実行の枠を取って順に流す。パネルと再実行は重ならない。
+途中で失敗した銘柄だけを、定期処理の再試行のときに分析し直す (済んだ銘柄は週ごとにファイルに残す)。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import config
+from agents import panel as panel_mod
+from models.stock import AnalysisRequest
+
+logger = logging.getLogger(__name__)
+
+JST = ZoneInfo("Asia/Tokyo")
+RUNS_FILE = "runs.json"
+KEEP_RUN_KEYS = 30
+
+# 1 回の分析を流す関数 (テストで差し替える)。report_complete まで流しきる
+Runner = Callable[..., AsyncIterator[dict]]
+
+_lock = asyncio.Lock()
+
+
+def _default_runner() -> Runner:
+    from agents.orchestrator import run_analysis
+
+    return run_analysis
+
+
+class RunLog:
+    """週ごとに、分析を終えた銘柄を残す。再試行で済んだ銘柄を流し直さないため。"""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        try:
+            self._data: dict[str, list[str]] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._data = {}
+
+    def done(self, key: str) -> set[str]:
+        return set(self._data.get(key, []))
+
+    def mark(self, key: str, ticker: str) -> None:
+        items = sorted(self.done(key) | {ticker})
+        data = {**self._data, key: items}
+        # 古い週は消す
+        keep = sorted(data)[-KEEP_RUN_KEYS:]
+        self._data = {k: data[k] for k in keep}
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._data, indent=1), encoding="utf-8")
+        tmp.replace(self._path)
+
+
+async def _run_one(runner: Runner, request: AnalysisRequest, context) -> int | None:
+    from services.analysis_limiter import get_analysis_slots
+
+    slots = get_analysis_slots()
+    async with slots.slot():
+        try:
+            report_id = None
+            async for event in runner(request, context):
+                if event.get("type") == "report_complete":
+                    report_id = event.get("report_id")
+        except Exception:
+            slots.record_result(ok=False)
+            raise
+        slots.record_result(ok=report_id is not None)
+    return report_id
+
+
+def _run_key(kind: str, today: date) -> str:
+    """週ごとのキー。再試行が翌日にずれても同じ週なら済んだ銘柄を飛ばす。"""
+    year, week, _ = today.isocalendar()
+    return f"{kind}:{year}-W{week:02d}"
+
+
+async def run_panel(
+    *, today: date | None = None, runner: Runner | None = None, panel: panel_mod.Panel | None = None
+) -> dict:
+    """固定パネルの全銘柄を分析する。1 件でも失敗したら最後に例外を出す (済んだ銘柄は再試行で飛ばす)。"""
+    from agents.orchestrator import AnalysisContext
+
+    s = config.settings
+    today = today or datetime.now(JST).date()
+    panel = panel or panel_mod.load_panel(s.panel_path)
+    runner = runner or _default_runner()
+    root = s.resolved_panel_snapshot_dir
+    log = RunLog(Path(root) / RUNS_FILE)
+    key = _run_key("panel", today)
+    failed: list[str] = []
+    ran = 0
+    async with _lock:
+        for member in panel.members:
+            if member.ticker in log.done(key):
+                continue
+            context = AnalysisContext(
+                run_kind="panel",
+                panel_version=panel.version,
+                company_name=member.name,
+                gateway_key=s.panel_llm_gateway_key or None,
+                capture_snapshot=member.replay and panel_mod.needs_snapshot(root, member.ticker, today),
+            )
+            try:
+                report_id = await _run_one(runner, AnalysisRequest(query=member.ticker), context)
+            except Exception:
+                logger.exception("panel analysis failed: %s", member.ticker)
+                report_id = None
+            if report_id is None:
+                failed.append(member.ticker)
+                continue
+            log.mark(key, member.ticker)
+            ran += 1
+    summary = {"version": panel.version, "ran": ran, "failed": failed}
+    logger.info("panel run: %s", summary)
+    if failed:
+        raise RuntimeError(f"固定パネル: {len(failed)} 銘柄の分析に失敗しました ({', '.join(failed)})")
+    return summary
+
+
+async def run_replay(
+    *, today: date | None = None, runner: Runner | None = None, panel: panel_mod.Panel | None = None
+) -> dict:
+    """保存した入力のまま、再実行の対象の銘柄を分析し直す。入力をまだ保存していない銘柄は飛ばす。"""
+    from agents.orchestrator import AnalysisContext
+
+    s = config.settings
+    today = today or datetime.now(JST).date()
+    panel = panel or panel_mod.load_panel(s.panel_path)
+    runner = runner or _default_runner()
+    root = s.resolved_panel_snapshot_dir
+    log = RunLog(Path(root) / RUNS_FILE)
+    key = _run_key("replay", today)
+    failed: list[str] = []
+    skipped: list[str] = []
+    ran = 0
+    async with _lock:
+        for member in panel.replay_members:
+            if member.ticker in log.done(key):
+                continue
+            uri = panel_mod.latest_snapshot_uri(root, member.ticker)
+            if uri is None:
+                skipped.append(member.ticker)
+                continue
+            context = AnalysisContext(
+                run_kind="replay",
+                panel_version=panel.version,
+                company_name=member.name,
+                gateway_key=s.panel_llm_gateway_key or None,
+                replay=panel_mod.load_snapshot(uri),
+            )
+            try:
+                report_id = await _run_one(runner, AnalysisRequest(query=member.ticker), context)
+            except Exception:
+                logger.exception("replay analysis failed: %s", member.ticker)
+                report_id = None
+            if report_id is None:
+                failed.append(member.ticker)
+                continue
+            log.mark(key, member.ticker)
+            ran += 1
+    summary = {"version": panel.version, "ran": ran, "skipped": skipped, "failed": failed}
+    logger.info("replay run: %s", summary)
+    if failed:
+        raise RuntimeError(f"再実行: {len(failed)} 銘柄の分析に失敗しました ({', '.join(failed)})")
+    return summary

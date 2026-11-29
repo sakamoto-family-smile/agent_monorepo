@@ -47,6 +47,8 @@ COPY stock-analysis-agent/alembic.ini ./alembic.ini
 # 静的な銘柄ユニバース (おすすめ ETF / スクリーニング対象)。これが無いと
 # screener / fund_recommend が 0 件になる (data/ は gcloudignore で除外されるため明示)。
 COPY stock-analysis-agent/data/universe ./data/universe
+# 固定パネルの定義 (PROPOSAL-0018 §4.5)
+COPY stock-analysis-agent/data/eval/panel.json ./data/eval/panel.json
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
@@ -94,6 +96,7 @@ RUN mkdir -p /app/data/charts /app/data/cache /app/data/reports \
 
 # 静的ユニバース (リポジトリ同梱) を runtime にも持ち込む
 COPY --from=builder --chown=runner:runner /app/data/universe /app/data/universe
+COPY --from=builder --chown=runner:runner /app/data/eval /app/data/eval
 
 USER runner
 

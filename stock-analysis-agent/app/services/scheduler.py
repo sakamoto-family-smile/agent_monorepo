@@ -8,6 +8,8 @@ GCP では Cloud Run Job + Scheduler を使うので、どのジョブも既定�
 - edinet_index  毎日 EDINET_SCHEDULE_TIME (JST)。EDINET の書類一覧を rolling 窓で upsert
 - backup        毎日 BACKUP_TIME (JST)。SQLite を data/backups に世代保存
 - health        HEALTH_CHECK_INTERVAL_SECONDS ごと。監視項目を見て、変化があれば管理者に LINE
+- panel         毎週 PANEL_WEEKDAY の PANEL_TIME (JST)。固定パネルの分析 (PROPOSAL-0018 §4.5)
+- replay        毎週 PANEL_WEEKDAY の REPLAY_TIME (JST)。保存した入力での再実行
 
 日次ジョブは再起動をまたいで最終成功時刻を SCHEDULER_STATE_PATH に残し、止まっている間に
 過ぎた回は起動後すぐ 1 回実行する。失敗したら RETRY_DELAY 後にやり直す。
@@ -44,6 +46,9 @@ class Job:
     daily_at: time | None = None  # JST
     interval: timedelta | None = None
     writes_db: bool = False
+    weekday: int | None = None  # daily_at と組で毎週 (0=月 … 6=日)
+    # Healthchecks.io は自動作成した check の周期が 1 日なので、毎週のジョブは ping しない
+    ping: bool = True
 
 
 def parse_hhmm(value: str) -> time:
@@ -94,6 +99,31 @@ def next_daily_run(
     return upcoming.astimezone(UTC)
 
 
+def next_weekly_run(
+    now: datetime,
+    weekday: int,
+    at: time,
+    last_success: datetime | None,
+    last_failure: datetime | None = None,
+) -> datetime:
+    """毎週 weekday の at に流すジョブの次の時刻 (UTC)。直近の予定時刻より後に成功していなければすぐ。
+
+    一度も成功していないとき (有効にした直後) は、次の予定時刻まで待つ。週の途中に有効にしても、
+    その場でパネルを流さない (基準日が金曜の終値にそろわなくなるため)。
+    """
+    local_now = now.astimezone(JST)
+    days_ahead = (weekday - local_now.weekday()) % 7
+    upcoming = datetime.combine(local_now.date() + timedelta(days=days_ahead), at, tzinfo=JST)
+    if upcoming <= local_now:
+        upcoming += timedelta(days=7)
+    previous = upcoming - timedelta(days=7)
+    if last_failure is not None and last_failure >= previous and (last_success is None or last_success < previous):
+        return min(last_failure + RETRY_DELAY, upcoming.astimezone(UTC))
+    if last_success is not None and last_success < previous:
+        return now
+    return upcoming.astimezone(UTC)
+
+
 class Scheduler:
     def __init__(
         self,
@@ -133,11 +163,19 @@ class Scheduler:
                 self._state.record_success(job.name, started)
         else:
             self._last_failure[job.name] = started
-        if self._ping is not None:
+        if self._ping is not None and job.ping:
             await self._ping(job.name, ok)
         return ok
 
     def next_run(self, job: Job, now: datetime) -> datetime:
+        if job.daily_at is not None and job.weekday is not None:
+            return next_weekly_run(
+                now,
+                job.weekday,
+                job.daily_at,
+                self._state.last_success(job.name),
+                self._last_failure.get(job.name),
+            )
         if job.daily_at is not None:
             return next_daily_run(
                 now, job.daily_at, self._state.last_success(job.name), self._last_failure.get(job.name)
@@ -190,6 +228,18 @@ async def _backup_job() -> None:
     await run_backup()
 
 
+async def _panel_job() -> None:
+    from services.panel_runner import run_panel
+
+    await run_panel()
+
+
+async def _replay_job() -> None:
+    from services.panel_runner import run_replay
+
+    await run_replay()
+
+
 def _make_health_job(scheduler_ref: list[Scheduler], ping: Pinger | None) -> Callable[[], Awaitable[None]]:
     from services.analysis_limiter import get_analysis_slots
     from services.health_monitor import HealthMonitor, collect_checks
@@ -233,6 +283,14 @@ def build_scheduler() -> Scheduler | None:
         jobs.append(Job("edinet_index", _edinet_index_job, daily_at=parse_hhmm(s.edinet_schedule_time), writes_db=True))
     if s.backup_enabled:
         jobs.append(Job("backup", _backup_job, daily_at=parse_hhmm(s.backup_time), writes_db=True))
+    if s.panel_enabled:
+        jobs.append(
+            Job("panel", _panel_job, daily_at=parse_hhmm(s.panel_time), weekday=s.panel_weekday, ping=False)
+        )
+    if s.replay_enabled:
+        jobs.append(
+            Job("replay", _replay_job, daily_at=parse_hhmm(s.replay_time), weekday=s.panel_weekday, ping=False)
+        )
     if s.health_check_enabled:
         jobs.append(
             Job("health", _make_health_job(ref, ping), interval=timedelta(seconds=s.health_check_interval_seconds))
@@ -269,6 +327,7 @@ __all__ = [
     "SchedulerState",
     "build_scheduler",
     "next_daily_run",
+    "next_weekly_run",
     "parse_hhmm",
     "start_scheduler",
     "stop_scheduler",

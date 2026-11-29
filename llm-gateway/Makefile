@@ -1,7 +1,7 @@
 # LLM gateway (PROPOSAL-0014)。秘密は config/*.env (git 管理外) にだけ置く。
 COMPOSE = docker compose --env-file config/gateway.env --env-file config/langfuse.env
 
-.PHONY: up down ps logs health key eval-token eval-logs eval-summary
+.PHONY: up down ps logs health key panel-key eval-token eval-logs eval-summary
 
 up:
 	$(COMPOSE) up -d
@@ -23,6 +23,12 @@ health:
 #   make key ALIAS=stock-analysis-agent ENV_FILE=../stock-analysis-agent/config/local.env
 key:
 	@python3 scripts/issue_key.py $(ALIAS) $(if $(ENV_FILE),--env-file $(ENV_FILE))
+
+# 固定パネル・再実行・外れの要因調べ用のキー (利用者の分析と予算を分ける。PROPOSAL-0018 §4.5)。例:
+#   make panel-key ENV_FILE=../stock-analysis-agent/config/local.env
+panel-key:
+	@python3 scripts/issue_key.py stock-analysis-panel --models stock-analysis,stock-analysis-next,stock-eval-light \
+		--budget 50 --rpm 10 --env-name PANEL_LLM_GATEWAY_KEY $(if $(ENV_FILE),--env-file $(ENV_FILE))
 
 # llm-eval がエージェントの内部 API を読むためのトークンを作り、両方の env に書く (画面には出さない)。例:
 #   make eval-token ENV_FILE=../stock-analysis-agent/config/local.env

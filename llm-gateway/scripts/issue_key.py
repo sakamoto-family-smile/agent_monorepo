@@ -79,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rpm", type=int, default=30, help="1 分あたりの呼び出し回数の上限")
     p.add_argument("--url", default="http://127.0.0.1:4000")
     p.add_argument("--gateway-env", type=Path, default=ROOT / "config" / "gateway.env")
-    p.add_argument("--env-file", type=Path, help=f"発行したキーを {ENV_KEY} として書き込むファイル")
+    p.add_argument("--env-file", type=Path, help="発行したキーを書き込むファイル")
+    p.add_argument("--env-name", default=ENV_KEY, help=f"書き込む変数名 (既定 {ENV_KEY})")
     args = p.parse_args(argv)
 
     master_key = read_env(args.gateway_env).get("LITELLM_MASTER_KEY") or os.getenv("LITELLM_MASTER_KEY", "")
@@ -89,8 +90,8 @@ def main(argv: list[str] | None = None) -> int:
     key = generate(args.url, master_key, build_request(args.alias, models, args.budget, args.rpm))
 
     if args.env_file:
-        set_env_value(args.env_file, ENV_KEY, key)
-        print(f"{args.env_file} の {ENV_KEY} に書き込みました (alias={args.alias}, models={','.join(models)})")
+        set_env_value(args.env_file, args.env_name, key)
+        print(f"{args.env_file} の {args.env_name} に書き込みました (alias={args.alias}, models={','.join(models)})")
     else:
         print(key)
     return 0

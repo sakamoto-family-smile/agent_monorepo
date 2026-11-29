@@ -50,6 +50,7 @@ def snapshot_row(report: dict[str, Any]) -> dict[str, Any]:
         end_date = add_business_days(base_date, horizon, market_for_ticker(report["ticker"]))
     bands = report.get("forecast_bands")
     scorable = base_date is not None and report.get("base_close") and (report.get("stance") or bands)
+    replay = report.get("run_kind") == "replay"
     return {
         "report_id": report["id"],
         "ticker": report["ticker"],
@@ -72,9 +73,10 @@ def snapshot_row(report: dict[str, Any]) -> dict[str, Any]:
         "earnings_mentioned": bool(_EARNINGS_RE.search(text)),
         "input_status": json.dumps(report["input_status"]) if report.get("input_status") else None,
         "ingested_at": datetime.now(UTC),
-        "score_status": "pending" if scorable else "unscorable",
+        # 再実行は保存した過去の入力で分析するので採点しない (判断の一致率だけを見る)
+        "score_status": "replay" if replay else ("pending" if scorable else "unscorable"),
         "score_attempts": 0,
-        "score_note": None if scorable else "判断・予測帯・基準日のどれかがない",
+        "score_note": "再実行" if replay else (None if scorable else "判断・予測帯・基準日のどれかがない"),
     }
 
 
@@ -139,9 +141,10 @@ def record_version_change(engine: Engine, report: dict[str, Any]) -> bool:
     """市場ごとに、前のレポートからモデル・プロンプトの版が変わったら記録する。変わったら True。
 
     code_version はデプロイのたびに変わるので記録だけにして、変化としては数えない。
+    再実行は保存したニュースを使う別のプロンプトなので、通常の分析とは分けて追う (交互に来ても変化としない)。
     """
     market = market_for_ticker(report["ticker"])
-    key = f"versions:{market}"
+    key = f"versions:{market}" + (":replay" if report.get("run_kind") == "replay" else "")
     current = {f: report.get(f) for f in VERSION_FIELDS}
     previous_raw = get_state(engine, key)
     set_state(engine, key, json.dumps(current))

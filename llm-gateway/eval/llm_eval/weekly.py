@@ -42,8 +42,11 @@ SCOPES = ("user", "panel")  # 再実行 (replay) は同じ入力の比較用な�
 CONFIDENCES = ("high", "medium", "low")
 STANCE_JA = {"bullish": "強気", "neutral": "中立", "bearish": "弱気"}
 CONFIDENCE_JA = {"high": "高", "medium": "中", "low": "低"}
-CAUSE_JA = {"market": "相場", "sector": "業種", "earnings": "決算", "corporate_action": "分割・配当", "unknown": "不明"}
-SCOPE_JA = {"user": "利用者", "panel": "パネル", "all": "全体"}
+CAUSE_JA = {
+    "market": "相場", "sector": "業種", "earnings": "決算", "corporate_action": "分割・配当",
+    "news": "個別ニュース", "unknown": "不明",
+}
+SCOPE_JA = {"user": "利用者", "panel": "パネル", "replay": "再実行", "all": "全体"}
 NEWS_TOOL_PREFIX = "mcp__brave-search"
 # PSI で見る数値 (input_status の項目、または snapshot の列)
 PSI_FIELDS = {
@@ -316,6 +319,15 @@ def describe_alert(row: CheckRow) -> str:
         return f"予測帯 P10〜P90 の的中率 {_rate(row.value)}（95% 区間 {_rate(lo)}〜{_rate(hi)}、目安 80%、{row.n} 件）"
     if row.check == "brier_skill":
         return f"ブライアースキルが負（{row.value:+.3f}、{row.n} 件）: 過去の割合で答える予測に負けている"
+    if row.check == "replay_change":
+        changed = "、".join(
+            f"{c['ticker']} {STANCE_JA.get(c['from'], c['from'])}→{STANCE_JA.get(c['to'], c['to'])}"
+            for c in d.get("changed", [])[:5]
+        )
+        return (
+            f"再実行で、同じ入力なのに判断が変わった割合が {_rate(row.value)}（直近 4 週 {row.n} 組、しきい値 40%）"
+            + (f": {changed}" if changed else "")
+        )
     if row.check.startswith("source_failure:"):
         source = "EDINET" if row.check.endswith("edinet") else "ニュース検索"
         return f"{source}の取得失敗が直近 7 日で {_rate(row.value)}（{row.n} 件中、しきい値 20%）"
@@ -343,6 +355,14 @@ def _skill(rows: list[dict[str, Any]], model: str, base: str) -> float | None:
     return 1 - sum(r[model] for r in usable) / sum(r[base] for r in usable)
 
 
+def _news_cause(row: dict[str, Any]) -> str | None:
+    try:
+        detail = json.loads(row.get("detail") or "{}")
+    except (TypeError, ValueError):
+        return None
+    return ((detail.get("news") or {}).get("cause")) or None
+
+
 def build_summary(
     *,
     start: date,
@@ -353,6 +373,7 @@ def build_summary(
     alerts: list[CheckRow],
     version_changes: list[dict[str, Any]],
     problem_count: int,
+    replay: CheckRow | None = None,
 ) -> str:
     kinds = drift.counts([s["run_kind"] for s in week_snaps])
     lines = [
@@ -387,7 +408,12 @@ def build_summary(
         cause = CAUSE_JA.get(r.get("primary_cause") or "", "—")
         name = r.get("company_name") if r.get("company_name") not in (None, r["ticker"]) else ""
         label = f"{r['ticker']} {name}".strip()
-        lines.append(f"  {label} {stance} → TOPIX 比 {_signed(rel)}（{cause}）")
+        news = _news_cause(r) if r.get("primary_cause") == "news" else None
+        lines.append(f"  {label} {stance} → TOPIX 比 {_signed(rel)}（{cause}）" + (f": {news}" if news else ""))
+    if replay is not None and replay.n:
+        lines.append(
+            f"■ 再実行: 同じ入力で判断が変わった割合 {_rate(replay.value)}（直近 4 週 {replay.n} 組）"
+        )
     lines.append("■ ドリフト: " + ("異常なし" if not alerts else f"{len(alerts)} 件"))
     lines.extend(f"・{describe_alert(a)}" for a in alerts)
     if version_changes:
@@ -472,10 +498,15 @@ def run_weekly(
     window_scored = load_scored(engine, today - timedelta(weeks=ACCURACY_WEEKS), today)
     week_scored = [r for r in window_scored if r["end_date"] > recent_start]
 
+    # replay は CheckRow を使うので、ここで読む
+    from llm_eval.replay import replay_checks
+
+    replay_rows = replay_checks(snaps, today)
     rows = [
         *mix_checks(snaps, recent_start, data, today, ref_start),
         *psi_checks(snaps, recent_start),
         *accuracy_checks(window_scored),
+        *replay_rows,
     ]
     save_checks(engine, rows, today)
     alerts = [r for r in rows if r.alert]
@@ -490,6 +521,7 @@ def run_weekly(
         alerts=alerts,
         version_changes=_version_changes(engine, recent_start, today),
         problem_count=len(flagged),
+        replay=replay_rows[0],
     )
     if notify(text):
         _mark_notified(engine, rows, today)

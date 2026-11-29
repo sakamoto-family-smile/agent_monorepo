@@ -69,3 +69,11 @@ def test_disallows_shell_and_file_writes():
     for tool in ("Bash", "Write", "Edit"):
         assert tool in llm_options.DISALLOWED_TOOLS
     assert "Read" not in llm_options.DISALLOWED_TOOLS
+
+
+def test_light_model_mapping_and_key_override():
+    s = _settings(llm_gateway_url="http://litellm:4000", llm_gateway_key="sk-user")
+    mapped = llm_options.claude_settings(s, model="claude-haiku-5-5", alias="stock-eval-light")
+    assert json.loads(mapped) == {"modelOverrides": {"claude-haiku-5-5": "stock-eval-light"}}
+    env = llm_options.claude_env(s, TRACE, gateway_key="sk-panel")
+    assert env["ANTHROPIC_CUSTOM_HEADERS"].startswith("x-litellm-api-key: Bearer sk-panel\n")

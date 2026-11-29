@@ -30,6 +30,8 @@ class Settings:
     weekly_weekday: int  # 0=月 … 5=土
     weekly_time: str  # JST の HH:MM
     annotation_queue: str  # 空なら Annotation Queue に入れない
+    news_cause_enabled: bool  # 要因が不明な外れを、エージェントにニュースで調べてもらう
+    news_cause_max: int  # 1 回の採点で調べる件数の上限
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -51,4 +53,7 @@ class Settings:
             weekly_weekday=int(os.environ.get("EVAL_WEEKLY_WEEKDAY", "5")),
             weekly_time=os.environ.get("EVAL_WEEKLY_TIME", "12:00"),
             annotation_queue=os.environ.get("EVAL_ANNOTATION_QUEUE", "stock-analysis-review"),
+            # エージェント側に NEWS_CAUSE_MODEL (gateway の軽いモデル) が要る。既定は止めておく
+            news_cause_enabled=_bool("EVAL_NEWS_CAUSE_ENABLED", False),
+            news_cause_max=int(os.environ.get("EVAL_NEWS_CAUSE_MAX", "10")),
         )

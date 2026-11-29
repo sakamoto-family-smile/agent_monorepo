@@ -142,3 +142,40 @@ def test_notify_without_recipients_sends_nothing(monkeypatch):
     client = _client(monkeypatch)
     r = client.post("/internal/notify", json={"text": "x"}, headers={"Authorization": f"Bearer {TOKEN}"})
     assert r.json() == {"sent": 0}
+
+
+_CAUSE_BODY = {"ticker": "6702.T", "company_name": "富士通", "start": "2026-10-01", "end": "2026-10-30",
+               "excess_return": -0.12}
+
+
+def test_news_cause_is_hidden_without_model(monkeypatch):
+    import config
+
+    monkeypatch.setattr(config.settings, "news_cause_model", "", raising=False)
+    client = _client(monkeypatch)
+    resp = client.post("/internal/news-cause", json=_CAUSE_BODY, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert resp.status_code == 404
+
+
+def test_news_cause_returns_the_checked_answer(monkeypatch):
+    import config
+    from agents import news_cause
+
+    seen = {}
+
+    async def fake(ticker, name, start, end, excess):
+        seen.update(ticker=ticker, name=name, start=start, end=end, excess=excess)
+        return news_cause.NewsCause("業績予想を下方修正", "earnings", ["https://example.com/a"])
+
+    monkeypatch.setattr(config.settings, "news_cause_model", "claude-haiku-5-5", raising=False)
+    monkeypatch.setattr(news_cause, "explain_miss", fake)
+    client = _client(monkeypatch)
+    assert client.post("/internal/news-cause", json=_CAUSE_BODY).status_code == 401
+    resp = client.post("/internal/news-cause", json=_CAUSE_BODY, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert resp.status_code == 200
+    assert resp.json() == {"cause": "業績予想を下方修正", "category": "earnings", "sources": ["https://example.com/a"]}
+    assert seen["name"] == "富士通" and str(seen["start"]) == "2026-10-01" and seen["excess"] == -0.12
+    bad = {**_CAUSE_BODY, "ticker": "6702.T; rm -rf"}
+    assert client.post("/internal/news-cause", json=bad, headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 422
+    rev = {**_CAUSE_BODY, "start": "2026-11-01"}
+    assert client.post("/internal/news-cause", json=rev, headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 422
