@@ -190,6 +190,9 @@ LiteLLM はこれを Langfuse の session ID にするので（トレースは�
 
 - **llm-eval**: 評価ダッシュボード用の集計テーブル（月別・判断別の的中率、データセットの件数推移）。
 
+> 採点の詳しい設計（TOPIX 比を主にした方向の判定、確信度の採点、ドリフトの検査、固定パネル、外乱の切り分け）は
+> [PROPOSAL-0018](0018-stock-report-eval-drift.md) で決める。本節の 3 スコアはその一部になる。
+
 評価データセットを作る流れ（人の作業は「期待する振る舞い」を書いて採用を選ぶことだけ）:
 
 ```mermaid
@@ -244,7 +247,7 @@ P0 の検証のあと、ローカルで一巡させてから GCP に広げる。
 | P0 検証 | 手元で LiteLLM と Langfuse を立て、Agent SDK → gateway → Claude が、ストリーミング・ツール呼び出し・MCP 込みで動くかを確かめる。定額プランのトークンの受け渡し（#29190）、キャッシュの効き、廃止アラート、ヘッダの Langfuse への反映、ClickHouse のバックアップと復元の所要時間も確かめる | 既存の分析 1 件が gateway 経由で同じ形のレポートを返し、Langfuse に 1 セッションとして載る |
 | PR1 gateway 一式（ローカル） | `llm-gateway/` を新設。LiteLLM の設定、compose、キー発行スクリプト、`make up` など。イメージはダイジェストで固定し、security-platform の検査対象に登録する | `make up` だけで起動し、試験呼び出しが通る |
 | PR2 エージェントの接続 | 接続先・キー・モデルの別名を設定に出す。trace ID の付与、判断の構造化、予測帯の保存（Alembic の移行） | Mac mini の本番が gateway 経由で動き、新しい分析に判断と予測帯が保存される |
-| PR3 評価サービス | 自動採点、候補抽出とキュー投入、採用分の自動登録、フィードバック API、評価ダッシュボード、廃止通知。エージェントに LINE の評価ボタンを足す | 過去の分析で採点が通り、レビューから登録までが 1 件通る |
+| PR3 評価サービス | 候補抽出とキュー投入、採用分の自動登録、フィードバック API、廃止通知。エージェントに LINE の評価ボタンを足す。自動採点・ドリフト検査・評価ダッシュボードは PROPOSAL-0018 の PR2〜PR5 で作る | 低評価の分析 1 件が、レビューを経てデータセットに登録される |
 | PR4 GCP | Terraform（gateway と llm-eval の Cloud Run、SA、Secret Manager、`shared-pg` の DB、Langfuse の VM と GCS、VPC 経由の送信）。自動デプロイの対象にも加える | GCP 側だけで試験呼び出しと採点が通る |
 | PR5 移行手順 | `cutover-to-gcp` / `cutover-to-local` に gateway 一式を組み込む。両方向のリハーサルをする | Mac mini → GCP → Mac mini と往復しても、トレースとデータセットが残る |
 
