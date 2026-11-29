@@ -8,6 +8,9 @@
     llm-eval news-causes   # 要因が不明な外れを、エージェントにニュースで調べてもらう (1 回だけ)
     llm-eval calibrate-k   # 中立の幅の k を固定パネルの過去データから決める (結果を表示するだけ)
     llm-eval summary       # 採点済みの件数と的中率 (Wilson の 95% 信頼区間つき)
+    llm-eval screen        # 絞り込みの点数 (PROPOSAL-0020) を 1 回だけ取り込み、期日の来た週の回を採点する
+    llm-eval screen-summary  # 絞り込みの段 1 の週ごとの IC などのまとめ
+    llm-eval backtest-screen # 段 1 の過去の検証 (--years 10 --universe 1000。日足は DB に保存して取り直さない)
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from llm_eval import (
+    backtest,
     calibrate,
     ingest,
     langfuse,
@@ -29,6 +33,7 @@ from llm_eval import (
     news_cause,
     notify,
     scoring,
+    screening,
     weekly,
 )
 from llm_eval.config import Settings
@@ -165,6 +170,20 @@ def run_weekly(settings: Settings, engine: Engine, today: date | None = None) ->
                 c.close()
 
 
+def run_screen(settings: Settings, engine: Engine) -> dict:
+    """絞り込みの点数の取り込みと採点 (PROPOSAL-0020)。EVAL_SCREEN_ENABLED のときだけ。"""
+    if not screening.ScreenSettings.from_env().enabled:
+        return {}
+    client = (
+        ingest.agent_client(settings.agent_api_url, settings.agent_api_token) if settings.agent_api_token else None
+    )
+    try:
+        return screening.run_daily(engine, client, datetime.now(scoring.JST).date())
+    finally:
+        if client is not None:
+            client.close()
+
+
 def summary(engine: Engine) -> dict:
     with engine.connect() as conn:
         rows = [
@@ -205,6 +224,7 @@ def serve(settings: Settings, engine: Engine) -> None:
             _safely("ingest", run_ingest, settings, engine)
             _safely("score", run_score, settings, engine)
             _safely("daily", run_daily, settings, engine)
+            _safely("screen", run_screen, settings, engine)
             ingest.set_state(engine, LAST_SCORE_KEY, today)
         if (
             local.weekday() == settings.weekly_weekday
@@ -227,9 +247,15 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="llm-eval")
     parser.add_argument(
         "command",
-        choices=["serve", "ingest", "score", "daily", "weekly", "news-causes", "calibrate-k", "summary"],
+        choices=[
+            "serve", "ingest", "score", "daily", "weekly", "news-causes", "calibrate-k", "summary",
+            "screen", "screen-summary", "backtest-screen",
+        ],
     )
     parser.add_argument("--date", type=date.fromisoformat, help="weekly: 期間の終わりの日 (JST)")
+    parser.add_argument("--years", type=int, default=10, help="backtest-screen: 検証する年数")
+    parser.add_argument("--universe", type=int, default=1000, help="backtest-screen: ユニバースの銘柄数")
+    parser.add_argument("--out", help="backtest-screen: 結果の JSON を書くファイル")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -253,6 +279,17 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == "summary":
         print(json.dumps(summary(engine), ensure_ascii=False, indent=2))
+    elif args.command == "screen":
+        print(json.dumps(run_screen(settings, engine), ensure_ascii=False))
+    elif args.command == "screen-summary":
+        print(json.dumps(screening.summary(engine), ensure_ascii=False, indent=2, default=str))
+    elif args.command == "backtest-screen":
+        result = backtest.run_backtest(engine, years=args.years, universe=args.universe)
+        text = backtest.dumps(result)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(text)
+        print(backtest.dumps({k: v for k, v in result.items() if k != "monthly"}))
 
 
 if __name__ == "__main__":

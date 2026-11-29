@@ -1,0 +1,180 @@
+"""段 1: 日本株 約 1000 銘柄の値動きの因子の点数を、毎日の引け後に保存する (PROPOSAL-0020 §4.1)。
+
+- ユニバースは月に 1 回作る。JPX の上場銘柄一覧からプライム・スタンダード・グロースの内国株式を取り、
+  20 営業日の平均売買代金の上位 ``screen_universe_size`` 銘柄にする (版は ``YYYY-MM``)。
+- 毎日、ユニバースの約 1 年 2 か月分の日足を取り、因子と点数を計算して、上位
+  ``screen_stage1_top`` 銘柄 (同じ業種は 15 銘柄まで) に印を付けて保存する。
+- 同じ基準日の回がもうあれば何もしない (再起動や再試行で二重に保存しない)。
+
+計算は stock-factors の純粋な関数を使い、llm-eval の過去の検証と同じにする。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+import numpy as np
+import pandas as pd
+from stock_factors import (
+    FACTOR_NAMES,
+    VERSION,
+    clean_closes,
+    compute_factors,
+    read_jpx_list,
+    score_factors,
+    select_by_trading_value,
+    select_top,
+)
+from stock_factors.fetch import Downloader, download_bars
+from stock_factors.universe import JPX_LIST_URL
+
+import config
+from services import screening_repo
+
+logger = logging.getLogger(__name__)
+
+JST = ZoneInfo("Asia/Tokyo")
+STAGE = 1
+# 上位 100 では同じ業種を 15 銘柄まで (PROPOSAL-0020 §3.2)
+TOP_PER_SECTOR = 15
+# 因子に要る約 253 営業日を、休場日を見込んで暦日で取る
+HISTORY_DAYS = 430
+# ユニバースを作るときの売買代金の窓 (20 営業日) を暦日で取る
+UNIVERSE_DAYS = 40
+# 基準日とみなすには、ユニバースの半分以上の終値がそろっていること
+MIN_COVERAGE = 0.5
+
+FetchList = Callable[[], Awaitable[bytes]]
+
+
+async def fetch_jpx_list(url: str | None = None) -> bytes:
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+        resp = await client.get(url or config.settings.screen_jpx_list_url or JPX_LIST_URL)
+        resp.raise_for_status()
+        return resp.content
+
+
+async def refresh_universe(
+    version: str, today: date, *, fetch_list: FetchList, download: Downloader | None
+) -> list[dict[str, Any]]:
+    """JPX の一覧と直近の売買代金から、``version`` のユニバースを作って保存する。"""
+    as_of, listings = read_jpx_list(await fetch_list())
+    if not listings:
+        raise RuntimeError("JPX の上場銘柄一覧から内国株式を読み取れませんでした")
+    by_ticker = {x.ticker: x for x in listings}
+    close, volume = await asyncio.to_thread(
+        download_bars, list(by_ticker), today - timedelta(days=UNIVERSE_DAYS), today, download=download
+    )
+    if close.empty:
+        raise RuntimeError("ユニバースを作るための株価を取得できませんでした")
+    value = select_by_trading_value(clean_closes(close), volume, n=config.settings.screen_universe_size)
+    members = [
+        {
+            "ticker": t,
+            "code": by_ticker[t].code,
+            "name": by_ticker[t].name,
+            "market": by_ticker[t].market,
+            "sector33": by_ticker[t].sector33,
+            "sector17": by_ticker[t].sector17,
+            "avg_trading_value": float(v),
+            "value_rank": i + 1,
+        }
+        for i, (t, v) in enumerate(value.items())
+    ]
+    await screening_repo.save_universe(version, as_of.isoformat() if as_of else None, members)
+    logger.info("screen universe %s: %d of %d listings", version, len(members), len(listings))
+    return members
+
+
+def base_date_of(close: pd.DataFrame) -> pd.Timestamp | None:
+    """ユニバースの半分以上の終値がそろった最後の日。"""
+    coverage = close.notna().mean(axis=1)
+    ok = coverage[coverage >= MIN_COVERAGE]
+    return ok.index[-1] if len(ok) else None
+
+
+def build_scores(
+    close: pd.DataFrame, volume: pd.DataFrame, members: list[dict[str, Any]], top_n: int
+) -> list[dict[str, Any]]:
+    """因子・点数・上位の印を、ユニバースの全銘柄について作る (点数を付けられない銘柄も残す)。"""
+    tickers = [m["ticker"] for m in members]
+    sectors = pd.Series({m["ticker"]: m.get("sector33") or "不明" for m in members})
+    close = clean_closes(close.reindex(columns=tickers))
+    volume = volume.reindex(index=close.index, columns=tickers)
+    factors = compute_factors(close, volume)
+    scored = score_factors(factors, sectors)
+    selected = set(select_top(scored["score"], sectors, n=top_n, per_sector=TOP_PER_SECTOR))
+    out = []
+    for t in tickers:
+        score = scored.at[t, "score"]
+        rank = scored.at[t, "rank"]
+        raw = factors.loc[t]
+        out.append(
+            {
+                "ticker": t,
+                "score": None if pd.isna(score) else float(score),
+                "rank": None if pd.isna(score) else int(rank),
+                "selected": t in selected,
+                "control": False,
+                "sector33": sectors[t],
+                "factors": {
+                    name: (None if pd.isna(raw[name]) else round(float(raw[name]), 6)) for name in FACTOR_NAMES
+                },
+            }
+        )
+    return out
+
+
+async def run_stage1(
+    today: date | None = None,
+    *,
+    fetch_list: FetchList | None = None,
+    download: Downloader | None = None,
+) -> dict[str, Any]:
+    """段 1 を 1 回流す。結果の要約を返す。"""
+    today = today or datetime.now(JST).date()
+    version = f"{today:%Y-%m}"
+    members = await screening_repo.load_universe(version)
+    if not members:
+        members = await refresh_universe(
+            version, today, fetch_list=fetch_list or fetch_jpx_list, download=download
+        )
+    tickers = [m["ticker"] for m in members]
+    close, volume = await asyncio.to_thread(
+        download_bars, tickers, today - timedelta(days=HISTORY_DAYS), today, download=download
+    )
+    if close.empty:
+        raise RuntimeError("段 1 の株価を取得できませんでした")
+    base = base_date_of(close.reindex(columns=tickers))
+    if base is None:
+        raise RuntimeError("段 1 の基準日を決められませんでした (終値がそろっていません)")
+    base_date = base.date().isoformat()
+    if await screening_repo.run_exists(STAGE, VERSION, base_date):
+        return {"skipped": True, "base_date": base_date}
+    close, volume = close.loc[:base], volume.loc[:base]
+    scores = build_scores(close, volume, members, config.settings.screen_stage1_top)
+    run_id = await screening_repo.save_run(
+        stage=STAGE,
+        version=VERSION,
+        base_date=base_date,
+        universe_version=version,
+        n_universe=len(members),
+        scores=scores,
+    )
+    n_scored = sum(1 for s in scores if s["score"] is not None)
+    if n_scored < len(members) * 0.9:
+        logger.warning("screen stage1: only %d of %d tickers were scored", n_scored, len(members))
+    return {
+        "run_id": run_id,
+        "base_date": base_date,
+        "universe": len(members),
+        "scored": n_scored,
+        "selected": sum(1 for s in scores if s["selected"]),
+        "coverage": float(np.round(n_scored / max(len(members), 1), 3)),
+    }

@@ -80,6 +80,11 @@ stock-analysis-agent のレポートを 21 営業日後に実績と突き合わ�
   エージェントの `POST /internal/news-cause` に頼んで期間中のニュースから 1 行で調べる (gateway の `stock-eval-light` と Brave Search はエージェント側)。
   見つかれば要因を「個別ニュース」にし、週次まとめに 1 行で出す。`llm-eval news-causes` で 1 回だけ流せる
 - **LINE**: LINE のトークンはエージェントにだけ置く。llm-eval は内部 API (`POST /internal/notify`) に文面を渡し、エージェントが `HEALTH_NOTIFY_USER_IDS` に送る
+- **多段の絞り込みの採点 ([PROPOSAL-0020](../docs/PROPOSALS/0020-stock-multistage-screening.md)、`EVAL_SCREEN_ENABLED`、既定は無効)**: エージェントが毎日保存する段 1 の点数 (約 1000 銘柄) を `GET /internal/screens` から取り込み、
+  週の最後の営業日の回だけを 21 営業日後に採点する (点数と TOPIX 比の超過リターンの順位相関 = IC、上位 10% と下位 10% の差、上位 100 の超過)。
+  集計の信頼区間は、期間の重なり (約 4 回分) を見込んだ Newey–West で出す
+- **段 1 の過去の検証 (`backtest-screen`)**: 今の JPX の一覧の全銘柄の日足を yfinance から 100 銘柄ずつ取って `screen_bars` に保存し (次からは取り直さない)、
+  毎月末に段 1 を計算して翌 21 営業日と突き合わせる。今上場している銘柄だけを使うので、成績はよく出すぎる (生き残りの偏り)
 
 ```bash
 cp config/eval.env.example config/eval.env
@@ -88,6 +93,9 @@ make up                                                              # llm-eval 
 make eval-summary                                                    # 採点済みの件数と的中率 (95% 信頼区間つき)
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm -e EVAL_NOTIFY_ENABLED=false llm-eval weekly  # 週次まとめを送らずに表示する
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval calibrate-k  # k を決め直す
+docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval screen-summary  # 段 1 の週ごとの IC などのまとめ
+docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval backtest-screen --years 10 --out /data/backtest-screen.json  # 初回は日足の取得に 10〜20 分
 ```
 
 テスト: `cd eval && uv sync --dev && uv run pytest`。worktree で build するときは `LLM_EVAL_TAG` で別のタグにする。
+共有の因子のパッケージ `../stock-factors` を使うので、compose を使わずに build するときは `docker build --build-context factors=../stock-factors -t llm-eval:local eval` とする。
