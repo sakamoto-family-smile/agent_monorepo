@@ -7,6 +7,7 @@ LiteLLM Proxy と Langfuse をローカルの docker compose で動かす (GCP �
 |---|---|---|
 | `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
 | `litellm-db` | gateway 用の Postgres (バーチャルキー・予算・利用額) | compose 内のみ |
+| `llm-eval` | 評価サービス ([PROPOSAL-0018](../docs/PROPOSALS/0018-stock-report-eval-drift.md))。`eval/` | compose 内と `llm-gateway-agents` (外には出さない) |
 | Langfuse | 公式 compose (`langfuse/upstream-docker-compose.yml`, v4.76.0) + `langfuse/override.yml` | 画面 `127.0.0.1:3000` |
 
 ## 起動
@@ -51,3 +52,23 @@ Claude Code の設定 `modelOverrides` で別名を既知のモデルに対応�
 - v4 は OpenTelemetry でしかトレースを受けない。LiteLLM の callback は `langfuse_otel` を使う。
 - `x-litellm-trace-id` は Langfuse の **session ID** になる (トレースは呼び出しごと)。分析 1 回 = 1 セッションとして扱う。
 - 従来のトレース・スコア読み出し API は使えない。スコアの書き込み (`POST /api/public/scores`、`sessionId` 指定可)、データセット、Annotation Queue、`/api/public/v2/observations`、`/api/public/v2/metrics` は使える。
+
+## 評価サービス (llm-eval)
+
+stock-analysis-agent のレポートを 21 営業日後に実績と突き合わせて採点し、スコアを Langfuse の分析のセッションに付ける
+(設計: [PROPOSAL-0018](../docs/PROPOSALS/0018-stock-report-eval-drift.md))。
+
+- **取り込み (毎時)**: エージェントの内部 API (`GET /internal/reports`、`http://stock-analysis-agent:8080`) から新しいレポートを読む。本文は保存せず、判断・予測帯・版などの数値だけを `data/eval/llm-eval.db` に残す
+- **採点 (毎日 `EVAL_SCORE_TIME` JST)**: 予測帯の最終日の引け後に、yfinance の調整後の終値で採点する。
+  方向 (TOPIX 比・絶対・個別部分)、予測帯の的中 (80%・50%)、PIT、ブライアー、CRPS の近似、外乱のタグ (相場・業種・決算・マクロ・為替・コーポレートアクション)
+- **Langfuse**: `direction_topix` / `direction_abs` / `band_hit_80` / `band_hit_50` / `brier` / `crps` / `disturbance` / `miss_cause`。id は (レポート, 名前) から決めるので、送り直しても重複しない
+
+```bash
+cp config/eval.env.example config/eval.env
+make eval-token ENV_FILE=../stock-analysis-agent/config/local.env   # 内部 API のトークンを両方に書く
+make up                                                              # llm-eval も起動する。エージェントも再起動する
+make eval-summary                                                    # 採点済みの件数と的中率 (95% 信頼区間つき)
+docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval calibrate-k  # k を決め直す
+```
+
+テスト: `cd eval && uv sync --dev && uv run pytest`。worktree で build するときは `LLM_EVAL_TAG` で別のタグにする。

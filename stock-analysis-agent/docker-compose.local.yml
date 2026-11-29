@@ -34,9 +34,12 @@ services:
       - ${STOCK_LOCAL_DATA_DIR:-./data/local}:/app/var
     # LLM は llm-gateway の LiteLLM (http://litellm:4000) 経由で呼ぶ (PROPOSAL-0014)。
     # このネットワークは llm-gateway 側の make up で作られるので、先に gateway を起動しておく
+    # llm-eval (gateway 側) は内部 API を http://stock-analysis-agent:8080 で呼ぶ (PROPOSAL-0018)
     networks:
-      - default
-      - llm-gateway
+      default:
+      llm-gateway:
+        aliases:
+          - stock-analysis-agent
     # 分析 2 件同時で最大 3GB 程度の見積もり (PROPOSAL-0013 §4.8)。security-platform と同居するため上限を置く
     mem_limit: 4g
     cpus: 4

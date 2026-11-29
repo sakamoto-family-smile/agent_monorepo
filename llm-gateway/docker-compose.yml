@@ -47,6 +47,29 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # 評価サービス (PROPOSAL-0018)。エージェントの内部 API からレポートを取り込み、21 営業日後に採点して
+  # Langfuse にスコアを付ける。SQLite に書くのはこのコンテナだけ
+  llm-eval:
+    build:
+      context: eval
+    # worktree で build しても本番のイメージを上書きしないよう、タグは LLM_EVAL_TAG で変えられるようにする
+    image: llm-eval:${LLM_EVAL_TAG:-local}
+    env_file:
+      - path: config/eval.env
+        required: false
+    environment:
+      LANGFUSE_HOST: http://langfuse-web:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY}
+    volumes:
+      - ./data/eval:/data
+    # Langfuse は default、エージェントの内部 API は agents ネットワークで呼ぶ
+    networks:
+      - default
+      - agents
+    mem_limit: 768m
+    restart: unless-stopped
+
 networks:
   agents:
     name: llm-gateway-agents
