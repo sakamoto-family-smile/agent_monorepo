@@ -17,9 +17,10 @@ from agents.data_collection import fetch_ohlcv, fetch_fundamentals
 from agents.technical_analysis import compute_indicators
 from agents.chart_generator import generate_chart
 from agents.forecast import MonteCarloForecaster, ForecastResult
+from agents.market_calendar import market_for_ticker
 from agents.edinet_collector import EdinetFilingResult, collect_filings
 from agents import llm_options
-from agents.verdict import VERDICT_INSTRUCTION, parse_verdict
+from agents.verdict import parse_verdict, verdict_definition, verdict_instruction
 from instrumentation import get_analytics_logger, get_content_router, get_tracer
 from services.database import ReportEvaluation, save_report
 from config import settings
@@ -61,6 +62,29 @@ def _format_forecast_summary(forecast: "ForecastResult | None") -> str:
         lines.append(f"  P{p}: {bands[p][-1]:.2f}")
     lines.append(f"（注）{_FORECAST_DISCLAIMER}")
     return "\n".join(lines)
+
+
+_SYSTEM_PROMPT = (
+    "あなたは日本の株式市場に精通したプロのアナリストです。"
+    "データに基づいた客観的な分析を行い、日本語でレポートを作成してください。"
+)
+
+
+def _prompt_version(ticker: str) -> str:
+    """プロンプト一式 (システムプロンプトと指示の雛形) のハッシュ。データを差し替えても変わらない。
+
+    判断の比較相手が市場で変わるので、市場ごとに版が分かれる。
+    """
+    template = _build_analysis_prompt(
+        ticker=ticker,
+        company_name="{company}",
+        ohlcv_summary="{ohlcv}",
+        technical_summary="{technical}",
+        fundamental_summary="{fundamental}",
+        edinet_section="{edinet}",
+        forecast_summary="{forecast}",
+    ).replace(ticker, "{ticker}")
+    return hashlib.sha256((_SYSTEM_PROMPT + "\n" + template).encode()).hexdigest()[:12]
 
 
 def _build_analysis_prompt(
@@ -112,11 +136,11 @@ def _build_analysis_prompt(
 1. **テクニカル分析**: トレンド、サポート/レジスタンス、オシレーター（RSI, MACD）、ボリンジャーバンドの状態を分析してください
 2. **ファンダメンタル分析**: バリュエーション（PER, PBR）、収益性、財務健全性を評価してください
 3. **センチメント分析**: Brave Searchを使って最新ニュースを検索し、市場センチメントを分析してください（キーワード: "{name} 株価 ニュース"）
-4. **総合評価**: 強気/中立/弱気の判断と、その根拠を明確に示してください
+4. **総合評価**: 強気/中立/弱気の判断と、その根拠を明確に示してください（{verdict_definition(ticker)}）
 5. **リスク要因**: 主要なダウンサイドリスクを列挙してください{edinet_instr}{forecast_instr}
 
 レポートは投資家が意思決定に使えるよう、具体的かつ客観的に記述してください。
-{VERDICT_INSTRUCTION}"""
+{verdict_instruction(ticker)}"""
 
 
 def _format_ohlcv_summary(ohlcv) -> str:
@@ -425,6 +449,8 @@ def _build_forecast(ticker: str, ohlcv) -> ForecastResult | None:
         forecaster = MonteCarloForecaster(
             n_paths=settings.forecast_n_paths,
             seed=settings.forecast_seed,
+            drift_mode=settings.forecast_drift_mode,
+            market=market_for_ticker(ticker),
         )
         return forecaster.forecast(ohlcv, horizon_days=settings.forecast_horizon_days)
     except Exception:  # noqa: BLE001 — 予測失敗で分析全体を落とさない
@@ -432,10 +458,29 @@ def _build_forecast(ticker: str, ohlcv) -> ForecastResult | None:
         return None
 
 
+def _build_input_status(
+    ohlcv, fundamentals, *, edinet_ok: bool, edinet_filings: int, tool_calls: dict[str, int]
+) -> dict:
+    """入力のドリフトを見るための、分析時点のデータの状態 (PROPOSAL-0018)。"""
+    return {
+        "base_date": ohlcv[-1].date if ohlcv else None,
+        "price_rows": len(ohlcv or []),
+        "fundamentals": fundamentals is not None,
+        "edinet_ok": edinet_ok,
+        "edinet_filings": edinet_filings,
+        "tool_calls": dict(sorted(tool_calls.items())),
+    }
+
+
 def _build_evaluation(
-    report_text: str, forecast: ForecastResult | None, trace_id: str
+    report_text: str,
+    forecast: ForecastResult | None,
+    trace_id: str,
+    *,
+    ticker: str = "",
+    input_status: dict | None = None,
 ) -> ReportEvaluation:
-    """採点用に、分析時点の判断と予測帯を取り出す (PROPOSAL-0014)。"""
+    """採点用に、分析時点の判断と予測帯と版を取り出す (PROPOSAL-0014 / 0018)。"""
     verdict = parse_verdict(report_text)
     has_forecast = forecast is not None and bool(forecast.bands) and bool(forecast.dates)
     return ReportEvaluation(
@@ -450,6 +495,9 @@ def _build_evaluation(
         forecast_bands=(
             {p: float(path[-1]) for p, path in forecast.bands.items()} if has_forecast else None
         ),
+        prompt_version=_prompt_version(ticker) if ticker else None,
+        code_version=settings.code_version,
+        input_status=input_status,
     )
 
 
@@ -529,11 +577,13 @@ async def _run_analysis_inner(
     # Step 6.5: EDINET 法定開示書類を取得 (proposal 0006 Phase 1d)。
     # EDINET_ENABLED=false / 未上場 / 米国株 等の場合は空 list 返却で skip。
     edinet_section = ""
+    edinet_ok = True
     try:
         filings = await collect_filings(ticker)
     except Exception:  # noqa: BLE001 — EDINET 経路の失敗で全体を落とさない
         logger.exception("EDINET collection failed (continuing without EDINET data)")
         filings = []
+        edinet_ok = False
     if filings:
         edinet_section = _materialize_edinet_filings(filings, workspace_dir)
 
@@ -551,7 +601,7 @@ async def _run_analysis_inner(
         model=settings.llm_model,
         permission_mode="bypassPermissions",
         cwd=workspace_dir,
-        system_prompt="あなたは日本の株式市場に精通したプロのアナリストです。データに基づいた客観的な分析を行い、日本語でレポートを作成してください。",
+        system_prompt=_SYSTEM_PROMPT,
         env=llm_options.claude_env(settings, trace_id),
         settings=llm_options.claude_settings(settings),
         allowed_tools=[
@@ -566,6 +616,7 @@ async def _run_analysis_inner(
     report_text_parts = []
     pending_tool_starts: dict[str, float] = {}  # tool_use_id -> start ts (sec)
     pending_tool_names: dict[str, str] = {}     # tool_use_id -> tool name
+    tool_calls: dict[str, int] = {}             # tool name -> 呼び出し回数 (入力のドリフト検査用)
     message_index = 0
 
     async def _producer() -> None:
@@ -614,7 +665,10 @@ async def _run_analysis_inner(
                 msg_type = getattr(item, 'type', None) or item.__class__.__name__
                 if hasattr(item, 'content'):
                     for block in (item.content or []):
-                        if hasattr(block, 'text'):
+                        if block.__class__.__name__ == "ToolUseBlock":
+                            name = getattr(block, "name", None) or "unknown"
+                            tool_calls[name] = tool_calls.get(name, 0) + 1
+                        elif hasattr(block, 'text'):
                             report_text_parts.append(block.text)
 
                 yield {"type": msg_type, "data": str(item)}
@@ -640,7 +694,16 @@ async def _run_analysis_inner(
 
     # Save report
     report.report_text = "\n".join(report_text_parts)
-    evaluation = _build_evaluation(report.report_text, forecast, trace_id)
+    input_status = _build_input_status(
+        ohlcv,
+        fundamentals,
+        edinet_ok=edinet_ok,
+        edinet_filings=len(filings),
+        tool_calls=tool_calls,
+    )
+    evaluation = _build_evaluation(
+        report.report_text, forecast, trace_id, ticker=ticker, input_status=input_status
+    )
     if evaluation.stance is None:
         logger.warning("総合判断を読み取れませんでした ticker=%s trace_id=%s", ticker, trace_id)
     report_id = await save_report(

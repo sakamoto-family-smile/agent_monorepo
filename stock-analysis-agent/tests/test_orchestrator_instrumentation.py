@@ -241,6 +241,14 @@ async def test_run_analysis_emits_full_lifecycle(monkeypatch, sink, tmp_path: Pa
     saved_event = next(e for e in biz if e["action"] == "report_saved")
     assert saved_event["attributes"]["trace_id"] == ev.trace_id
 
+    # 11) 評価のメタ情報 (PROPOSAL-0018): 分析の種類・版・入力の状態
+    assert ev.run_kind == "user"
+    assert len(ev.prompt_version) == 12
+    assert ev.code_version == orchestrator.settings.code_version
+    assert ev.input_status["tool_calls"] == {"mcp__brave-search__search": 1}
+    assert ev.input_status["price_rows"] == 0 and ev.input_status["base_date"] is None
+    assert ev.input_status["edinet_ok"] is True
+
 
 async def test_run_analysis_emits_error_event_on_failure(monkeypatch, sink, tmp_path: Path):
     """orchestrator 内で例外が出たら error_event + conversation_event(aborted)。"""

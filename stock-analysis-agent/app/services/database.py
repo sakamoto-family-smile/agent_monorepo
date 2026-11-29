@@ -204,6 +204,13 @@ class ReportEvaluation:
     forecast_horizon_days: Optional[int] = None
     forecast_end_date: Optional[str] = None
     forecast_bands: Optional[Dict[int, float]] = None
+    # PROPOSAL-0018
+    run_kind: str = "user"
+    panel_version: Optional[str] = None
+    prompt_version: Optional[str] = None
+    code_version: Optional[str] = None
+    input_status: Optional[Dict[str, Any]] = None
+    input_snapshot_uri: Optional[str] = None
 
 
 async def save_report(
@@ -234,6 +241,16 @@ async def save_report(
             forecast_horizon_days=ev.forecast_horizon_days,
             forecast_end_date=ev.forecast_end_date,
             forecast_bands=bands,
+            run_kind=ev.run_kind,
+            panel_version=ev.panel_version,
+            prompt_version=ev.prompt_version,
+            code_version=ev.code_version,
+            input_status=(
+                json.dumps(ev.input_status, ensure_ascii=False, sort_keys=True)
+                if ev.input_status is not None
+                else None
+            ),
+            input_snapshot_uri=ev.input_snapshot_uri,
         )
         session.add(report)
         await session.commit()
@@ -263,6 +280,54 @@ async def get_reports(ticker: str, limit: int = 10) -> List[Dict]:
             }
             for r in rows
         ]
+
+
+def _json_or_none(value: Optional[str]) -> Any:
+    if not value:
+        return None
+    try:
+        return json.loads(value)
+    except ValueError:
+        return None
+
+
+async def list_reports_for_eval(since_id: int = 0, limit: int = 100) -> List[Dict]:
+    """評価サービス向けに、id が ``since_id`` より大きいレポートを古い順に返す (PROPOSAL-0018)。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (
+            await session.scalars(
+                select(Report).where(Report.id > since_id).order_by(Report.id).limit(limit)
+            )
+        ).all()
+    out: List[Dict] = []
+    for r in rows:
+        data = _json_or_none(r.report_data) or {}
+        bands = _json_or_none(r.forecast_bands)
+        out.append(
+            {
+                "id": r.id,
+                "ticker": r.ticker,
+                "company_name": r.company_name,
+                "created_at": r.created_at,
+                "report_text": data.get("report_text") if isinstance(data, dict) else None,
+                "trace_id": r.trace_id,
+                "llm_model": r.llm_model,
+                "stance": r.stance,
+                "confidence": r.confidence,
+                "base_date": r.base_date,
+                "base_close": r.base_close,
+                "forecast_horizon_days": r.forecast_horizon_days,
+                "forecast_end_date": r.forecast_end_date,
+                "forecast_bands": bands,
+                "run_kind": r.run_kind,
+                "panel_version": r.panel_version,
+                "prompt_version": r.prompt_version,
+                "code_version": r.code_version,
+                "input_status": _json_or_none(r.input_status),
+            }
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -4,10 +4,13 @@ The model is deliberately hidden behind a small ``Forecaster`` Protocol so the
 logic can be swapped (Monte Carlo today, ARIMA / ML tomorrow) without touching
 the chart generator, the orchestrator, or the LINE delivery layer.
 
-The default implementation, :class:`MonteCarloForecaster`, is a Geometric
-Brownian Motion (GBM) simulation: drift (mu) and volatility (sigma) are
-estimated from historical daily log returns, then N price paths are simulated
-over the requested horizon and reduced to percentile bands (the "fan chart").
+The default implementation, :class:`MonteCarloForecaster`, simulates daily log
+returns as normal with the volatility (sigma) estimated from history, then
+reduces N price paths over the requested horizon to percentile bands (the "fan
+chart"). The per-day drift of the log price is the historical mean log return,
+shrunk toward 0 by default because ~3 months of data barely pins it down
+(PROPOSAL-0018). The mean log return already equals mu - sigma^2/2 of the GBM,
+so no further Ito correction is applied.
 
 This is a statistical simulation, NOT investment advice. Numbers are produced by
 the simulation here — never by an LLM — to avoid hallucinated price targets.
@@ -17,9 +20,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from typing import Dict, List, Protocol, Sequence, Tuple, runtime_checkable
 
+from agents.market_calendar import TSE, next_business_days
 from models.stock import OHLCVData
 
 # Default fan-chart percentiles and a ~1 trading-month horizon.
@@ -28,6 +32,14 @@ DEFAULT_HORIZON_DAYS: int = 21
 DEFAULT_N_PATHS: int = 2000
 DEFAULT_SEED: int = 42
 TRADING_DAYS_PER_YEAR: int = 252
+
+# 平均の対数リターンをどこまで使うか (FORECAST_DRIFT_MODE)
+DRIFT_ZERO = "zero"  # 0 にする (ランダムウォーク)
+DRIFT_SHRINK = "shrink"  # n / (n + SHRINK_PRIOR_DAYS) 倍に縮める
+DRIFT_HISTORICAL = "historical"  # 過去の平均をそのまま使う
+DRIFT_MODES: Tuple[str, ...] = (DRIFT_ZERO, DRIFT_SHRINK, DRIFT_HISTORICAL)
+# 縮める強さ。1 年分の「平均 0」の観測があるとみなす (3 か月分なら約 2 割だけ残る)
+SHRINK_PRIOR_DAYS: int = TRADING_DAYS_PER_YEAR
 
 
 @dataclass(frozen=True)
@@ -65,19 +77,20 @@ class Forecaster(Protocol):
         ...
 
 
-def _next_business_days(start: date, count: int) -> List[str]:
-    """Return ``count`` ISO dates following ``start``, skipping weekends.
+def _next_business_days(start: date, count: int, market: str = TSE) -> List[str]:
+    """Return ``count`` ISO dates of exchange sessions following ``start``."""
+    return [d.isoformat() for d in next_business_days(start, count, market)]
 
-    NOTE: Japanese exchange holidays (Golden Week, etc.) are NOT excluded — these
-    labels are an approximate calendar for the x-axis, not exact TSE sessions.
-    """
-    out: List[str] = []
-    cursor = start
-    while len(out) < count:
-        cursor = cursor + timedelta(days=1)
-        if cursor.weekday() < 5:  # Mon-Fri
-            out.append(cursor.isoformat())
-    return out
+
+def drift_per_day(mean_log_return: float, n_returns: int, mode: str) -> float:
+    """1 日あたりの対数価格のドリフト。"""
+    if mode == DRIFT_ZERO:
+        return 0.0
+    if mode == DRIFT_SHRINK:
+        return mean_log_return * n_returns / (n_returns + SHRINK_PRIOR_DAYS)
+    if mode == DRIFT_HISTORICAL:
+        return mean_log_return
+    raise ValueError(f"unknown drift mode: {mode}")
 
 
 def _log_returns(closes: Sequence[float]) -> List[float]:
@@ -100,12 +113,18 @@ class MonteCarloForecaster:
         n_paths: int = DEFAULT_N_PATHS,
         seed: int = DEFAULT_SEED,
         percentiles: Sequence[int] = DEFAULT_PERCENTILES,
+        drift_mode: str = DRIFT_SHRINK,
+        market: str = TSE,
     ) -> None:
         if n_paths <= 0:
             raise ValueError("n_paths must be positive")
+        if drift_mode not in DRIFT_MODES:
+            raise ValueError(f"drift_mode must be one of {DRIFT_MODES}")
         self.n_paths = n_paths
         self.seed = seed
         self.percentiles: Tuple[int, ...] = tuple(percentiles)
+        self.drift_mode = drift_mode
+        self.market = market
 
     def forecast(
         self, ohlcv: Sequence[OHLCVData], horizon_days: int = DEFAULT_HORIZON_DAYS
@@ -137,7 +156,7 @@ class MonteCarloForecaster:
         last_date = ohlcv[-1].date
 
         rng = np.random.default_rng(self.seed)
-        drift = mu - 0.5 * sigma * sigma
+        drift = drift_per_day(mu, len(log_rets), self.drift_mode)
 
         # (n_paths, horizon) standard normals -> per-step log increments.
         shocks = rng.standard_normal((self.n_paths, horizon_days))
@@ -151,7 +170,9 @@ class MonteCarloForecaster:
             for i, p in enumerate(self.percentiles)
         }
 
-        dates = tuple(_next_business_days(date.fromisoformat(last_date), horizon_days))
+        dates = tuple(
+            _next_business_days(date.fromisoformat(last_date), horizon_days, self.market)
+        )
 
         return ForecastResult(
             horizon_days=horizon_days,

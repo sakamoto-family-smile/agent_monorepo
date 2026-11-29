@@ -19,6 +19,8 @@ services:
     build:
       context: ..
       dockerfile: stock-analysis-agent/Dockerfile
+      args:
+        CODE_VERSION: ${CODE_VERSION:-local}
     image: stock-analysis-agent:local
     env_file:
       - path: config/local.env

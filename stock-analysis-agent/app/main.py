@@ -68,6 +68,7 @@ app.add_middleware(
 
 from routes.analysis import router as analysis_router
 from routes.funds import router as funds_router
+from routes.internal import router as internal_router
 from routes.line import router as line_router
 from routes.media import router as media_router
 from routes.reports import router as reports_router
@@ -83,6 +84,9 @@ if settings.enable_web_api:
 app.include_router(line_router, prefix="/api")
 app.include_router(media_router, prefix="/api")
 app.include_router(tasks_router, prefix="/api")
+# 評価サービス向け。トークンを設定したときだけ出す (PROPOSAL-0018)
+if settings.internal_api_token:
+    app.include_router(internal_router)
 
 
 @app.get("/health")
