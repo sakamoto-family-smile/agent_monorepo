@@ -1,7 +1,8 @@
 """エージェントの内部 API からレポートを取り込む (PROPOSAL-0018 §4.1)。
 
 本文は保存せず、採点と集計に要る値だけを `report_snapshots` に残す。
-入力・出力のドリフト検査 (①②) は PR3 でここに足す。
+本文を見られるのは取り込むときだけなので、1 件ずつの検査 (`checks`) もここで済ませて `report_checks` に残す。
+モデル・プロンプトの版が変わったら `drift_checks` に記録する (週次まとめで前後を比べる)。
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from sqlalchemy import insert, select
 from sqlalchemy.engine import Engine
 
 from llm_eval.calendar import add_business_days, market_for_ticker
-from llm_eval.db import report_snapshots, state
+from llm_eval.checks import check_report, parse_created_at
+from llm_eval.db import drift_checks, report_checks, report_snapshots, state
 
 log = logging.getLogger(__name__)
 
@@ -111,9 +113,16 @@ def ingest(engine: Engine, client: httpx.Client) -> int:
                     )
                 )
             )
-            rows = [snapshot_row(r) for r in reports if r["id"] not in known]
+            new = [r for r in reports if r["id"] not in known]
+            rows = [snapshot_row(r) for r in new]
             if rows:
                 conn.execute(insert(report_snapshots), rows)
+                checks = [check_report(r) for r in new]
+                for c in checks:
+                    c["detail"] = json.dumps(c["detail"], ensure_ascii=False)
+                conn.execute(insert(report_checks), checks)
+        for r in new:
+            record_version_change(engine, r)
         total += len(rows)
         since_id = int(body["next_since_id"])
         set_state(engine, SINCE_KEY, str(since_id))
@@ -121,6 +130,45 @@ def ingest(engine: Engine, client: httpx.Client) -> int:
             break
     log.info("ingested %d reports (since_id=%d)", total, since_id)
     return total
+
+
+VERSION_FIELDS = ("llm_model", "prompt_version")
+
+
+def record_version_change(engine: Engine, report: dict[str, Any]) -> bool:
+    """市場ごとに、前のレポートからモデル・プロンプトの版が変わったら記録する。変わったら True。
+
+    code_version はデプロイのたびに変わるので記録だけにして、変化としては数えない。
+    """
+    market = market_for_ticker(report["ticker"])
+    key = f"versions:{market}"
+    current = {f: report.get(f) for f in VERSION_FIELDS}
+    previous_raw = get_state(engine, key)
+    set_state(engine, key, json.dumps(current))
+    if not previous_raw:
+        return False
+    previous = json.loads(previous_raw)
+    if previous == current:
+        return False
+    created = parse_created_at(report.get("created_at")) or datetime.now(UTC)
+    with engine.begin() as conn:
+        conn.execute(
+            insert(drift_checks).values(
+                check="version_change",
+                scope=f"{market}:{report['id']}",
+                window_end=created.date(),
+                value=None,
+                n=None,
+                alert=False,
+                detail=json.dumps(
+                    {"report_id": report["id"], "from": previous, "to": current,
+                     "code_version": report.get("code_version")},
+                    ensure_ascii=False,
+                ),
+                created_at=datetime.now(UTC),
+            )
+        )
+    return True
 
 
 def agent_client(base_url: str, token: str) -> httpx.Client:

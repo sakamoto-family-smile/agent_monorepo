@@ -99,3 +99,46 @@ def test_main_app_does_not_mount_internal_api_without_token():
 
     assert not config.settings.internal_api_token
     assert not any(getattr(r, "path", "").startswith("/internal") for r in main.app.routes)
+
+
+class _PushStub:
+    def __init__(self) -> None:
+        self.pushed: list[dict] = []
+
+    async def push_text(self, *, to: str, text: str) -> None:
+        self.pushed.append({"to": to, "text": text})
+
+
+def test_notify_pushes_to_health_notify_users(monkeypatch):
+    import config
+    from services.line_client import set_line_bot_client
+
+    stub = _PushStub()
+    set_line_bot_client(stub)
+    monkeypatch.setattr(config.settings, "health_notify_user_ids", "Uadmin1,Uadmin2", raising=False)
+    try:
+        client = _client(monkeypatch)
+        r = client.post(
+            "/internal/notify", json={"text": "週次まとめ"}, headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+    finally:
+        set_line_bot_client(None)
+    assert r.status_code == 200
+    assert r.json() == {"sent": 2}
+    assert [(p["to"], p["text"]) for p in stub.pushed] == [("Uadmin1", "週次まとめ"), ("Uadmin2", "週次まとめ")]
+
+
+def test_notify_requires_token_and_text(monkeypatch):
+    client = _client(monkeypatch)
+    assert client.post("/internal/notify", json={"text": "x"}).status_code == 401
+    r = client.post("/internal/notify", json={"text": ""}, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 422
+
+
+def test_notify_without_recipients_sends_nothing(monkeypatch):
+    import config
+
+    monkeypatch.setattr(config.settings, "health_notify_user_ids", "", raising=False)
+    client = _client(monkeypatch)
+    r = client.post("/internal/notify", json={"text": "x"}, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.json() == {"sent": 0}

@@ -459,9 +459,19 @@ def _build_forecast(ticker: str, ohlcv) -> ForecastResult | None:
 
 
 def _build_input_status(
-    ohlcv, fundamentals, *, edinet_ok: bool, edinet_filings: int, tool_calls: dict[str, int]
+    ohlcv,
+    fundamentals,
+    *,
+    edinet_ok: bool,
+    edinet_filings: int,
+    tool_calls: dict[str, int],
+    tool_errors: dict[str, int] | None = None,
+    run_stats: dict | None = None,
 ) -> dict:
-    """入力のドリフトを見るための、分析時点のデータの状態 (PROPOSAL-0018)。"""
+    """入力・出力のドリフトを見るための、分析時点のデータの状態と実行の記録 (PROPOSAL-0018)。
+
+    ``run_stats`` は SDK の ResultMessage から取った処理時間・費用・ターン数・出力トークン数。
+    """
     return {
         "base_date": ohlcv[-1].date if ohlcv else None,
         "price_rows": len(ohlcv or []),
@@ -469,6 +479,20 @@ def _build_input_status(
         "edinet_ok": edinet_ok,
         "edinet_filings": edinet_filings,
         "tool_calls": dict(sorted(tool_calls.items())),
+        "tool_errors": dict(sorted((tool_errors or {}).items())),
+        **(run_stats or {}),
+    }
+
+
+def _run_stats(result_message) -> dict:
+    """ResultMessage から、出力のドリフト検査 (長さ・費用・処理時間) に使う値を取り出す。"""
+    usage = getattr(result_message, "usage", None) or {}
+    cost = getattr(result_message, "total_cost_usd", None)
+    return {
+        "duration_ms": getattr(result_message, "duration_ms", None),
+        "num_turns": getattr(result_message, "num_turns", None),
+        "cost_usd": float(cost) if cost is not None else None,
+        "output_tokens": usage.get("output_tokens") if isinstance(usage, dict) else None,
     }
 
 
@@ -617,6 +641,9 @@ async def _run_analysis_inner(
     pending_tool_starts: dict[str, float] = {}  # tool_use_id -> start ts (sec)
     pending_tool_names: dict[str, str] = {}     # tool_use_id -> tool name
     tool_calls: dict[str, int] = {}             # tool name -> 呼び出し回数 (入力のドリフト検査用)
+    tool_ids: dict[str, str] = {}               # tool_use_id -> tool name (失敗の集計用)
+    tool_errors: dict[str, int] = {}            # tool name -> 失敗した回数
+    run_stats: dict = {}
     message_index = 0
 
     async def _producer() -> None:
@@ -665,9 +692,15 @@ async def _run_analysis_inner(
                 msg_type = getattr(item, 'type', None) or item.__class__.__name__
                 if hasattr(item, 'content'):
                     for block in (item.content or []):
-                        if block.__class__.__name__ == "ToolUseBlock":
+                        block_cls = block.__class__.__name__
+                        if block_cls == "ToolUseBlock":
                             name = getattr(block, "name", None) or "unknown"
                             tool_calls[name] = tool_calls.get(name, 0) + 1
+                            tool_ids[getattr(block, "id", "") or ""] = name
+                        elif block_cls == "ToolResultBlock":
+                            if getattr(block, "is_error", False):
+                                name = tool_ids.get(getattr(block, "tool_use_id", "") or "", "unknown")
+                                tool_errors[name] = tool_errors.get(name, 0) + 1
                         elif hasattr(block, 'text'):
                             report_text_parts.append(block.text)
 
@@ -682,6 +715,7 @@ async def _run_analysis_inner(
                 # 顕在化)。 ResultMessage を消費した時点で生産者を撤収させて
                 # consumer 側の timeout を回避する。
                 if msg_type == "ResultMessage":
+                    run_stats = _run_stats(item)
                     task.cancel()
                     break
 
@@ -700,6 +734,8 @@ async def _run_analysis_inner(
         edinet_ok=edinet_ok,
         edinet_filings=len(filings),
         tool_calls=tool_calls,
+        tool_errors=tool_errors,
+        run_stats=run_stats,
     )
     evaluation = _build_evaluation(
         report.report_text, forecast, trace_id, ticker=ticker, input_status=input_status

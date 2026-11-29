@@ -7,13 +7,14 @@ Langfuse v4 では、エージェントが gateway に送った `x-litellm-trace
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Engine
 
-from llm_eval.db import disturbances, outcomes, report_snapshots
+from llm_eval.db import annotations, disturbances, outcomes, report_snapshots
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +96,84 @@ def post_pending(engine: Engine, client: httpx.Client) -> int:
                 update(outcomes).where(outcomes.c.report_id == m["report_id"]).values(langfuse_posted=True)
             )
     return sent
+
+
+QUEUE_DESCRIPTION = "llm-eval が入れる: 予測帯を外れた分析と、取り込みの検査で問題のあった分析 (PROPOSAL-0018)"
+# 人が見て付ける外れの原因。Annotation Queue は評価の項目を 1 つ以上持たないと作れない
+REVIEW_CONFIG = {
+    "name": "review_cause",
+    "dataType": "CATEGORICAL",
+    "categories": [
+        {"label": "モデルの誤り", "value": 0},
+        {"label": "外乱（予見できない）", "value": 1},
+        {"label": "データの誤り", "value": 2},
+        {"label": "問題なし", "value": 3},
+    ],
+    "description": "Annotation Queue で付ける、外れ・検査の問題の原因 (PROPOSAL-0018)",
+}
+
+
+def _find_by_name(client: httpx.Client, path: str, name: str) -> str | None:
+    page = 1
+    while True:
+        resp = client.get(path, params={"page": page, "limit": 50})
+        resp.raise_for_status()
+        body = resp.json()
+        for item in body.get("data") or []:
+            if item.get("name") == name and not item.get("isArchived"):
+                return item["id"]
+        if page >= int((body.get("meta") or {}).get("totalPages") or 1):
+            return None
+        page += 1
+
+
+def ensure_queue(client: httpx.Client, name: str) -> str | None:
+    """名前で Annotation Queue を探し、なければ評価の項目 (review_cause) と一緒に作る。使えなければ None。"""
+    try:
+        queue_id = _find_by_name(client, "/api/public/annotation-queues", name)
+        if queue_id:
+            return queue_id
+        config_id = _find_by_name(client, "/api/public/score-configs", REVIEW_CONFIG["name"])
+        if config_id is None:
+            resp = client.post("/api/public/score-configs", json=REVIEW_CONFIG)
+            resp.raise_for_status()
+            config_id = resp.json()["id"]
+        resp = client.post(
+            "/api/public/annotation-queues",
+            json={"name": name, "description": QUEUE_DESCRIPTION, "scoreConfigIds": [config_id]},
+        )
+        resp.raise_for_status()
+        return resp.json()["id"]
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        log.warning("annotation queue unavailable: %s", exc)
+        return None
+
+
+def queue_enqueuer(engine: Engine, client: httpx.Client, queue_id: str):
+    """レポートを Annotation Queue に入れる関数を返す。同じレポートは 1 度だけ入れる。"""
+
+    def enqueue(report: dict[str, Any], reason: str) -> bool:
+        report_id, session_id = report["report_id"], report.get("trace_id")
+        if not session_id:
+            return False
+        with engine.connect() as conn:
+            if conn.scalar(select(annotations.c.report_id).where(annotations.c.report_id == report_id)):
+                return False
+        try:
+            client.post(
+                f"/api/public/annotation-queues/{queue_id}/items",
+                json={"objectId": session_id, "objectType": "SESSION", "status": "PENDING"},
+            ).raise_for_status()
+        except httpx.HTTPError as exc:
+            log.warning("annotation queue item failed for report %s: %s", report_id, exc)
+            return False
+        with engine.begin() as conn:
+            conn.execute(
+                insert(annotations).values(report_id=report_id, reason=reason[:200], queued_at=datetime.now(UTC))
+            )
+        return True
+
+    return enqueue
 
 
 def langfuse_client(host: str, public_key: str, secret_key: str) -> httpx.Client:

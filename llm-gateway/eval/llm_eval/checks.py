@@ -1,0 +1,128 @@
+"""取り込みのたびに 1 件ずつ見る検査 (PROPOSAL-0018 §4.4 の ①②、§4.3 のガードレール)。
+
+- ① 株価の基準日が、分析した時点で取れたはずの直近の営業日か
+- ② 最後の行の判断を読み取れたか、予測帯があるときに免責文があるか、
+  本文の予測帯・起点価格が保存した値と 1% を超えて違わないか
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from llm_eval.calendar import NYSE, is_business_day, market_for_ticker
+
+JST = ZoneInfo("Asia/Tokyo")
+
+# 終値が取得元に載るまでの余裕を見た時刻 (JST)。採点の is_due より遅めにして誤報を避ける
+_TSE_AVAILABLE = time(17, 0)
+_NYSE_AVAILABLE = time(8, 0)  # 翌日の JST
+MISMATCH_TOLERANCE = 0.01
+
+# 免責文は言い回しが多少変わってもよい。要点の 2 語がそろっていれば足りる
+_DISCLAIMER_KEYS = ("投資助言", "自己責任")
+_NUMBER = r"([0-9][0-9,]*(?:\.[0-9]+)?)"
+# 「P10: 1,234.5」「P10 は 1234 円」など。P と数値の間は 12 文字まで
+_BAND_RE = {p: re.compile(rf"P{p}(?![0-9])[^0-9\n]{{0,12}}{_NUMBER}") for p in (10, 25, 50, 75, 90)}
+_BASE_RE = re.compile(rf"(?:起点価格|現在値)[^0-9\n]{{0,12}}{_NUMBER}")
+
+
+def parse_created_at(value: Any) -> datetime | None:
+    """エージェントの created_at (SQLite の CURRENT_TIMESTAMP は UTC でタイムゾーンなし)。"""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def expected_base_date(created_at: datetime, market: str) -> date:
+    """分析した時点で終値が取れたはずの、いちばん新しい営業日。"""
+    local = created_at.astimezone(JST)
+    if market == NYSE:
+        # 米国の d 日の終値は、JST で d+1 日の朝に載る
+        candidate = local.date() - timedelta(days=1)
+        if local.time() < _NYSE_AVAILABLE:
+            candidate -= timedelta(days=1)
+    else:
+        candidate = local.date() if local.time() >= _TSE_AVAILABLE else local.date() - timedelta(days=1)
+    while not is_business_day(candidate, market):
+        candidate -= timedelta(days=1)
+    return candidate
+
+
+def _to_float(raw: str) -> float | None:
+    try:
+        return float(raw.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _differs(found: float, stored: float) -> bool:
+    return stored != 0 and abs(found - stored) / abs(stored) > MISMATCH_TOLERANCE
+
+
+def number_mismatches(text: str, bands: dict[str, float] | None, base_close: float | None) -> list[dict]:
+    """本文に書かれた予測帯・起点価格のうち、保存した値と食い違うもの。本文になければ判定しない。"""
+    out: list[dict] = []
+    for p, pattern in _BAND_RE.items():
+        stored = (bands or {}).get(str(p))
+        if stored is None:
+            continue
+        for m in pattern.finditer(text):
+            found = _to_float(m.group(1))
+            if found is not None and _differs(found, float(stored)):
+                out.append({"item": f"P{p}", "text": found, "stored": float(stored)})
+                break
+    if base_close:
+        for m in _BASE_RE.finditer(text):
+            found = _to_float(m.group(1))
+            if found is not None and _differs(found, float(base_close)):
+                out.append({"item": "base_close", "text": found, "stored": float(base_close)})
+                break
+    return out
+
+
+def check_report(report: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """内部 API の 1 件を検査して `report_checks` の行にする。"""
+    text = report.get("report_text") or ""
+    bands = report.get("forecast_bands") or None
+    if bands:
+        bands = {str(k): v for k, v in bands.items()}
+    status = report.get("input_status") or {}
+    base_raw = status.get("base_date") or report.get("base_date")
+    base = date.fromisoformat(str(base_raw)[:10]) if base_raw else None
+    created = parse_created_at(report.get("created_at"))
+    expected = expected_base_date(created, market_for_ticker(report["ticker"])) if created else None
+    mismatches = number_mismatches(text, bands, report.get("base_close"))
+    return {
+        "report_id": report["id"],
+        "checked_at": now or datetime.now(UTC),
+        "expected_base_date": expected,
+        "stale_input": (base < expected) if (base and expected) else (base is None),
+        "stance_missing": not report.get("stance"),
+        "disclaimer_missing": (not all(k in text for k in _DISCLAIMER_KEYS)) if bands else None,
+        "number_mismatch": bool(mismatches),
+        "detail": {"base_date": base.isoformat() if base else None, "mismatches": mismatches},
+        "notified": False,
+    }
+
+
+def problems(row: dict[str, Any]) -> list[str]:
+    """検査の行から、通知に書く問題の一覧を作る。"""
+    out = []
+    if row.get("stale_input"):
+        base = (row.get("detail") or {}).get("base_date")
+        out.append(f"株価の基準日が古い ({base or '不明'}、期待 {row.get('expected_base_date')})")
+    if row.get("stance_missing"):
+        out.append("最後の行の判断を読み取れない")
+    if row.get("disclaimer_missing"):
+        out.append("免責文がない")
+    if row.get("number_mismatch"):
+        items = ", ".join(m["item"] for m in (row.get("detail") or {}).get("mismatches", []))
+        out.append(f"本文の数値が保存した値と違う ({items})")
+    return out
