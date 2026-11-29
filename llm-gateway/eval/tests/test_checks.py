@@ -1,0 +1,74 @@
+from datetime import UTC, date, datetime
+
+from llm_eval import checks
+from llm_eval.calendar import NYSE, TSE
+
+DISCLAIMER = "将来の株価を保証するものでも投資助言でもありません。投資判断は自己責任で行ってください。"
+
+
+def _report(**kw):
+    r = {
+        "id": 1, "ticker": "6702.T", "created_at": "2026-11-27 08:30:00",  # JST 17:30 (金)
+        "report_text": f"P10: 3,300.00\nP50: 3573\nP90 は 3850.00 円\n{DISCLAIMER}\n総合判断: 中立 / 確信度: 中",
+        "stance": "neutral", "base_close": 3577.0, "base_date": "2026-11-27",
+        "forecast_bands": {"10": 3300.0, "50": 3573.0, "90": 3850.0},
+        "input_status": {"base_date": "2026-11-27"},
+    }
+    r.update(kw)
+    return r
+
+
+def test_expected_base_date_tse():
+    jst_1630 = datetime(2026, 11, 27, 7, 30, tzinfo=UTC)  # 金 16:30 JST: 当日の終値はまだ見ない
+    assert checks.expected_base_date(jst_1630, TSE) == date(2026, 11, 26)
+    jst_1730 = datetime(2026, 11, 27, 8, 30, tzinfo=UTC)
+    assert checks.expected_base_date(jst_1730, TSE) == date(2026, 11, 27)
+    sunday = datetime(2026, 11, 29, 3, 0, tzinfo=UTC)
+    assert checks.expected_base_date(sunday, TSE) == date(2026, 11, 27)
+
+
+def test_expected_base_date_nyse_uses_previous_us_session():
+    # 火 09:00 JST → 米国の月曜の終値まで
+    tue = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    assert checks.expected_base_date(tue, NYSE) == date(2026, 11, 30)
+    # 金 07:30 JST → 木曜はまだ載っていないとみなし、水曜。11/26 は感謝祭で休場
+    fri_early = datetime(2026, 11, 26, 22, 30, tzinfo=UTC)
+    assert checks.expected_base_date(fri_early, NYSE) == date(2026, 11, 25)
+
+
+def test_clean_report_has_no_problems():
+    row = checks.check_report(_report())
+    assert row["stale_input"] is False
+    assert row["stance_missing"] is False
+    assert row["disclaimer_missing"] is False
+    assert row["number_mismatch"] is False
+    assert checks.problems(row) == []
+
+
+def test_flags_stale_base_date_missing_stance_and_disclaimer():
+    row = checks.check_report(
+        _report(input_status={"base_date": "2026-11-25"}, stance=None, report_text="P10: 3300\n本文のみ")
+    )
+    assert row["stale_input"] and row["stance_missing"] and row["disclaimer_missing"]
+    texts = checks.problems(row)
+    assert any("基準日が古い" in t and "2026-11-25" in t for t in texts)
+    assert "最後の行の判断を読み取れない" in texts and "免責文がない" in texts
+
+
+def test_disclaimer_not_required_without_bands():
+    row = checks.check_report(_report(forecast_bands=None, report_text="総合判断: 中立 / 確信度: 中"))
+    assert row["disclaimer_missing"] is None
+
+
+def test_number_mismatch_beyond_one_percent():
+    text = f"起点価格（現在値）: 3577.00\nP10: 3300\nP90: 3990.5\n{DISCLAIMER}"
+    found = checks.number_mismatches(text, {"10": 3300.0, "90": 3850.0}, 3577.0)
+    assert found == [{"item": "P90", "text": 3990.5, "stored": 3850.0}]
+    # 1% 以内の丸めは食い違いにしない
+    assert checks.number_mismatches("P10: 3,320", {"10": 3300.0}, None) == []
+    assert checks.number_mismatches("起点価格: 3700", None, 3577.0)[0]["item"] == "base_close"
+
+
+def test_parse_created_at_assumes_utc():
+    assert checks.parse_created_at("2026-11-27 08:30:00") == datetime(2026, 11, 27, 8, 30, tzinfo=UTC)
+    assert checks.parse_created_at("bad") is None

@@ -26,6 +26,10 @@ class Settings:
     neutral_k: float
     ingest_interval_min: int
     score_time: str  # JST の HH:MM
+    notify_enabled: bool
+    weekly_weekday: int  # 0=月 … 5=土
+    weekly_time: str  # JST の HH:MM
+    annotation_queue: str  # 空なら Annotation Queue に入れない
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -42,4 +46,9 @@ class Settings:
             neutral_k=float(os.environ.get("EVAL_NEUTRAL_K", "0.44")),
             ingest_interval_min=int(os.environ.get("EVAL_INGEST_INTERVAL_MIN", "60")),
             score_time=os.environ.get("EVAL_SCORE_TIME", "18:30"),
+            # LINE 通知 (エージェントの /internal/notify 経由)。false ならログに残すだけ
+            notify_enabled=_bool("EVAL_NOTIFY_ENABLED", True),
+            weekly_weekday=int(os.environ.get("EVAL_WEEKLY_WEEKDAY", "5")),
+            weekly_time=os.environ.get("EVAL_WEEKLY_TIME", "12:00"),
+            annotation_queue=os.environ.get("EVAL_ANNOTATION_QUEUE", "stock-analysis-review"),
         )

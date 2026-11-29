@@ -63,4 +63,21 @@ def test_input_status_summarizes_sources():
         "edinet_ok": False,
         "edinet_filings": 0,
         "tool_calls": {"a": 2, "b": 1},
+        "tool_errors": {},
     }
+
+
+def test_input_status_records_tool_errors_and_run_stats():
+    stats = orchestrator._run_stats(
+        type("ResultMessage", (), {"duration_ms": 61000, "num_turns": 7, "total_cost_usd": 0.42,
+                                   "usage": {"output_tokens": 3200}})()
+    )
+    status = orchestrator._build_input_status(
+        [], None, edinet_ok=True, edinet_filings=2, tool_calls={"mcp__brave-search__web": 3},
+        tool_errors={"mcp__brave-search__web": 1}, run_stats=stats,
+    )
+    assert status["tool_errors"] == {"mcp__brave-search__web": 1}
+    assert status["duration_ms"] == 61000
+    assert status["num_turns"] == 7
+    assert status["cost_usd"] == 0.42
+    assert status["output_tokens"] == 3200

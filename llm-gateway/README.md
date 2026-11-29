@@ -62,12 +62,19 @@ stock-analysis-agent のレポートを 21 営業日後に実績と突き合わ�
 - **採点 (毎日 `EVAL_SCORE_TIME` JST)**: 予測帯の最終日の引け後に、yfinance の調整後の終値で採点する。
   方向 (TOPIX 比・絶対・個別部分)、予測帯の的中 (80%・50%)、PIT、ブライアー、CRPS の近似、外乱のタグ (相場・業種・決算・マクロ・為替・コーポレートアクション)
 - **Langfuse**: `direction_topix` / `direction_abs` / `band_hit_80` / `band_hit_50` / `brier` / `crps` / `disturbance` / `miss_cause`。id は (レポート, 名前) から決めるので、送り直しても重複しない
+- **取り込みのたびの検査**: 株価の基準日の古さ、最後の行の判断、免責文、本文の数値と保存した値の食い違い。問題があればまとめて LINE。モデル・プロンプトの版が変わったら記録する
+- **毎日の検査 (採点の後)**: EDINET・ニュース検索の取得失敗の割合 (直近 7 日で 20% 超)、取り込み・採点が 3 日以上成功していないこと
+- **週次まとめ (`EVAL_WEEKLY_WEEKDAY` / `EVAL_WEEKLY_TIME`、既定は土曜 12:00)**: 直近 8 週の精度 (95% 信頼区間つき)、判断・確信度の割合の変化 (カイ二乗、同じ期間の TOPIX を併記)、
+  ツールの呼び出し回数・長さ・費用・処理時間の分布の変化 (PSI > 0.25 かつ入れ替え検定で p < 0.01)、外れの要因、版の変化を LINE で送る。
+  予測帯を外れた分析と検査で問題のあった分析は Langfuse の Annotation Queue (`EVAL_ANNOTATION_QUEUE`) に入れる。評価の項目 `review_cause` も最初に作る
+- **LINE**: LINE のトークンはエージェントにだけ置く。llm-eval は内部 API (`POST /internal/notify`) に文面を渡し、エージェントが `HEALTH_NOTIFY_USER_IDS` に送る
 
 ```bash
 cp config/eval.env.example config/eval.env
 make eval-token ENV_FILE=../stock-analysis-agent/config/local.env   # 内部 API のトークンを両方に書く
 make up                                                              # llm-eval も起動する。エージェントも再起動する
 make eval-summary                                                    # 採点済みの件数と的中率 (95% 信頼区間つき)
+docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm -e EVAL_NOTIFY_ENABLED=false llm-eval weekly  # 週次まとめを送らずに表示する
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval calibrate-k  # k を決め直す
 ```
 
