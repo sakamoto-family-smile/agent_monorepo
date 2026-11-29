@@ -49,8 +49,8 @@ def add_business_days(start: date, count: int, market: str = TSE) -> date:
 
 @lru_cache(maxsize=1)
 def macro_events() -> tuple[tuple[date, str], ...]:
-    """日銀会合・FOMC の結果公表日 (2 日目)。年に 1 回 `data/macro_events.json` に足す。"""
-    raw = json.loads(resources.files("llm_eval.data").joinpath("macro_events.json").read_text())
+    """日銀会合・FOMC の結果公表日 (2 日目)。年に 1 回 `resources/macro_events.json` に足す。"""
+    raw = json.loads(resources.files("llm_eval.resources").joinpath("macro_events.json").read_text())
     events = [(date.fromisoformat(d), kind) for kind, days in raw["events"].items() for d in days]
     return tuple(sorted(events))
 

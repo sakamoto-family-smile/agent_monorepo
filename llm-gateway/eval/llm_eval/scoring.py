@@ -48,7 +48,7 @@ class Unscorable(Exception):
 
 @lru_cache(maxsize=1)
 def sector_map() -> dict[str, str]:
-    raw = json.loads(resources.files("llm_eval.data").joinpath("sectors.json").read_text())
+    raw = json.loads(resources.files("llm_eval.resources").joinpath("sectors.json").read_text())
     return dict(raw["tickers"])
 
 
