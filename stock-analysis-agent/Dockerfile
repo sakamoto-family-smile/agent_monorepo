@@ -97,6 +97,10 @@ COPY --from=builder --chown=runner:runner /app/data/universe /app/data/universe
 
 USER runner
 
+# レポートに残すイメージの版 (PROPOSAL-0018)。キャッシュを崩さないよう最後のほうで受ける
+ARG CODE_VERSION=unknown
+ENV CODE_VERSION=${CODE_VERSION}
+
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

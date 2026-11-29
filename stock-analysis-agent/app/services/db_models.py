@@ -71,6 +71,15 @@ class Report(Base):
     forecast_horizon_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     forecast_end_date: Mapped[str | None] = mapped_column(String, nullable=True)  # YYYY-MM-DD
     forecast_bands: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON {"10": 価格, ...}
+    # ── 評価のメタ情報 (PROPOSAL-0018)。0005 より前のレポートは run_kind=user、他は空 ──
+    run_kind: Mapped[str] = mapped_column(
+        String, nullable=False, server_default=text("'user'"), index=True
+    )  # user / panel / replay
+    panel_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)  # プロンプト一式のハッシュ
+    code_version: Mapped[str | None] = mapped_column(String, nullable=True)  # イメージの git SHA
+    input_status: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: 基準日・データ源の成否・ツール回数
+    input_snapshot_uri: Mapped[str | None] = mapped_column(String, nullable=True)  # 再実行用の入力 (パネルだけ)
 
 
 class Alert(Base):

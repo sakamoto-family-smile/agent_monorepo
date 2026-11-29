@@ -36,6 +36,7 @@ dependencies = [
     # 軽量 deploy で Arelle を入れたくない場合は EDINET_ENABLE_XBRL=false にして
     # extras を `edinet-client` (extras なし) に差し替える。
     "edinet-client[xbrl]",
+    "holidays>=0.60",
 ]
 
 [project.optional-dependencies]

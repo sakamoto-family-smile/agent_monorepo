@@ -44,6 +44,8 @@ test-cov:
 # 設定: config/local.env (+ Funnel を使うなら config/tailscale.env)。雛形は *.env.example
 
 LOCAL_COMPOSE := docker compose -f docker-compose.local.yml
+# レポートに残すイメージの版 (PROPOSAL-0018)
+export CODE_VERSION ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo local)
 
 local-up:
 	mkdir -p $${STOCK_LOCAL_DATA_DIR:-data/local}

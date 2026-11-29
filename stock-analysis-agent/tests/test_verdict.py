@@ -27,3 +27,14 @@ def test_last_occurrence_wins():
 @pytest.mark.parametrize("text", ["", "総合評価は強気です", "総合判断: やや強気 / 確信度: 高", None])
 def test_returns_none_when_missing(text):
     assert parse_verdict(text) is None
+
+
+def test_instruction_defines_verdict_against_benchmark():
+    from agents.verdict import verdict_instruction
+
+    jp = verdict_instruction("7203.T")
+    us = verdict_instruction("AAPL")
+    assert "TOPIX" in jp and "21 営業日" in jp
+    assert "S&P500" in us and "TOPIX" not in us
+    # 読み取りの形式は変えない
+    assert "総合判断: 強気 / 確信度: 高" in jp

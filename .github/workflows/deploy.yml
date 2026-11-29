@@ -155,7 +155,8 @@ jobs:
           DOCKER_BUILDKIT: "1"
           IMAGE: ${{ steps.target.outputs.image }}
           DOCKERFILE: ${{ steps.target.outputs.dockerfile }}
-        run: docker build --file "$DOCKERFILE" --tag "$IMAGE" .
+        # CODE_VERSION は使う Dockerfile だけが受け取る (stock-analysis-agent がレポートに残す)
+        run: docker build --file "$DOCKERFILE" --build-arg "CODE_VERSION=${GITHUB_SHA::7}" --tag "$IMAGE" .
 
       - name: Smoke
         env:

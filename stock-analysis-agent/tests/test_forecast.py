@@ -177,3 +177,63 @@ def test_custom_forecaster_satisfies_protocol():
 
     assert isinstance(run(MonteCarloForecaster()), ForecastResult)
     assert isinstance(run(FlatForecaster()), ForecastResult)
+
+
+# ---------------------------------------------------------------------------
+# PROPOSAL-0018: ドリフトの二重補正の修正と、東証の休場日
+# ---------------------------------------------------------------------------
+
+
+def _zero_mean_ohlcv(n: int = 121, start: float = 1000.0, step: float = 0.04, last: date = date(2026, 11, 20)):
+    """対数リターンが +step / -step を交互に繰り返す (平均ちょうど 0) 系列。"""
+    import math
+
+    from models.stock import OHLCVData
+
+    records = []
+    price = start
+    first = last - timedelta(days=n - 1)
+    for i in range(n):
+        if i:
+            price *= math.exp(step if i % 2 else -step)
+        records.append(
+            OHLCVData(
+                date=str(first + timedelta(days=i)), open=price, high=price, low=price,
+                close=price, volume=1,
+            )
+        )
+    return records
+
+
+@pytest.mark.parametrize("mode", ["zero", "shrink", "historical"])
+def test_median_stays_at_last_price_when_mean_log_return_is_zero(mode):
+    ohlcv = _zero_mean_ohlcv()
+    result = _forecaster(drift_mode=mode, n_paths=8000).forecast(ohlcv, horizon_days=HORIZON)
+    # 以前は σ²/2 を二重に引いていたので、中央値が −hσ²/2 だけ下にずれていた
+    assert result.bands[50][-1] == pytest.approx(ohlcv[-1].close, rel=0.01)
+
+
+def test_drift_per_day_by_mode():
+    from agents.forecast import SHRINK_PRIOR_DAYS, drift_per_day
+
+    assert drift_per_day(0.001, 63, "zero") == 0.0
+    assert drift_per_day(0.001, 63, "historical") == 0.001
+    assert drift_per_day(0.001, 63, "shrink") == pytest.approx(0.001 * 63 / (63 + SHRINK_PRIOR_DAYS))
+    with pytest.raises(ValueError):
+        drift_per_day(0.001, 63, "bogus")
+
+
+def test_unknown_drift_mode_is_rejected():
+    with pytest.raises(ValueError):
+        _forecaster(drift_mode="bogus")
+
+
+def test_future_dates_skip_tse_holidays():
+    # 2026-11-20 (金) の次は 11/23 (勤労感謝の日) を飛ばして 11/24 から
+    result = _forecaster().forecast(_zero_mean_ohlcv(last=date(2026, 11, 20)), horizon_days=3)
+    assert result.dates == ("2026-11-24", "2026-11-25", "2026-11-26")
+
+
+def test_future_dates_follow_nyse_for_us_tickers():
+    result = _forecaster(market="NYSE").forecast(_zero_mean_ohlcv(last=date(2026, 11, 24)), horizon_days=3)
+    assert result.dates == ("2026-11-25", "2026-11-27", "2026-11-30")

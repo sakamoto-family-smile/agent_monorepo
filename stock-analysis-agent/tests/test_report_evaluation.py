@@ -29,3 +29,38 @@ def test_without_forecast_or_verdict_keeps_trace_only():
     ev = orchestrator._build_evaluation("総合評価は強気", None, "t" * 32)
     assert ev.trace_id == "t" * 32
     assert ev.stance is None and ev.forecast_bands is None and ev.base_close is None
+
+
+def test_prompt_version_ignores_data_but_differs_by_market():
+    v1 = orchestrator._prompt_version("7203.T")
+    assert v1 == orchestrator._prompt_version("6758.T")
+    assert len(v1) == 12
+    assert v1 != orchestrator._prompt_version("AAPL")
+
+
+def test_evaluation_carries_versions_and_input_status():
+    status = {"base_date": "2026-11-21", "tool_calls": {}}
+    ev = orchestrator._build_evaluation(
+        "総合判断: 中立 / 確信度: 低", _forecast(), "t" * 32, ticker="7203.T", input_status=status
+    )
+    assert ev.run_kind == "user"
+    assert ev.prompt_version == orchestrator._prompt_version("7203.T")
+    assert ev.code_version == orchestrator.settings.code_version
+    assert ev.input_status == status
+
+
+def test_input_status_summarizes_sources():
+    from models.stock import OHLCVData
+
+    rows = [OHLCVData(date="2026-11-21", open=1, high=1, low=1, close=1, volume=1)]
+    status = orchestrator._build_input_status(
+        rows, None, edinet_ok=False, edinet_filings=0, tool_calls={"b": 1, "a": 2}
+    )
+    assert status == {
+        "base_date": "2026-11-21",
+        "price_rows": 1,
+        "fundamentals": False,
+        "edinet_ok": False,
+        "edinet_filings": 0,
+        "tool_calls": {"a": 2, "b": 1},
+    }

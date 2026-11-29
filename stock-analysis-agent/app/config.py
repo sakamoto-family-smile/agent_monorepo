@@ -68,6 +68,14 @@ class Settings:
     # Ceiling guards the (synchronous) simulation from blocking the event loop.
     forecast_n_paths: int = min(int(os.getenv("FORECAST_N_PATHS", "2000")), 20000)
     forecast_seed: int = int(os.getenv("FORECAST_SEED", "42"))
+    # 平均の対数リターンの使い方: zero / shrink (既定。0 に向けて縮める) / historical (PROPOSAL-0018)
+    forecast_drift_mode: str = os.getenv("FORECAST_DRIFT_MODE", "shrink")
+
+    # ── 評価 (PROPOSAL-0018) ──
+    # llm-eval がレポートを読む内部 API のトークン。空なら内部 API を出さない
+    internal_api_token: str = os.getenv("INTERNAL_API_TOKEN", "")
+    # レポートに残すイメージの版 (Dockerfile の ARG CODE_VERSION)
+    code_version: str = os.getenv("CODE_VERSION", "unknown")
 
     # Finnhub（未設定の場合はJSONユニバースのみを使用）
     finnhub_api_key: str = os.getenv("FINNHUB_API_KEY", "")
