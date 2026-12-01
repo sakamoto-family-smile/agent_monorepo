@@ -28,8 +28,11 @@ def uses_gateway(settings: Settings) -> bool:
     return bool(settings.llm_gateway_url)
 
 
-def claude_env(settings: Settings, trace_id: str) -> dict[str, str]:
-    """CLI に渡す環境変数。ANTHROPIC_AUTH_TOKEN は渡さない (定額プランのトークンの代わりに送られる)。"""
+def claude_env(settings: Settings, trace_id: str, gateway_key: str | None = None) -> dict[str, str]:
+    """CLI に渡す環境変数。ANTHROPIC_AUTH_TOKEN は渡さない (定額プランのトークンの代わりに送られる)。
+
+    ``gateway_key`` を渡すと LLM_GATEWAY_KEY の代わりに使う (固定パネルは予算を分けたキーで呼ぶ)。
+    """
     env = {
         # claude_agent_sdk は HOME を必要とする。docker / Cloud Run でも
         # /tmp は書込可能なため恒常的にここを使う。本物のシークレット保存先
@@ -40,24 +43,26 @@ def claude_env(settings: Settings, trace_id: str) -> dict[str, str]:
         "BRAVE_API_KEY": os.getenv("BRAVE_API_KEY", ""),
     }
     if uses_gateway(settings):
-        if not settings.llm_gateway_key:
+        key = gateway_key or settings.llm_gateway_key
+        if not key:
             raise RuntimeError("LLM_GATEWAY_URL を使うには LLM_GATEWAY_KEY が必要です")
         env["ANTHROPIC_BASE_URL"] = settings.llm_gateway_url
         env["ANTHROPIC_CUSTOM_HEADERS"] = (
-            f"x-litellm-api-key: Bearer {settings.llm_gateway_key}\n"
+            f"x-litellm-api-key: Bearer {key}\n"
             f"x-litellm-trace-id: {trace_id}"
         )
     return env
 
 
-def claude_settings(settings: Settings) -> str | None:
+def claude_settings(settings: Settings, model: str | None = None, alias: str | None = None) -> str | None:
     """gateway のときは LLM_MODEL を別名に対応付ける。
 
     対応付けがないと CLI は別名を未知のモデルとして扱い、毎回 1 本目が 400 になって送り直す。
+    ``model`` / ``alias`` を渡すと、その組で対応付ける (外れの要因調べの軽いモデル)。
     """
     if not uses_gateway(settings):
         return None
-    return json.dumps({"modelOverrides": {settings.llm_model: settings.llm_gateway_model}})
+    return json.dumps({"modelOverrides": {model or settings.llm_model: alias or settings.llm_gateway_model}})
 
 
 def model_label(settings: Settings) -> str:

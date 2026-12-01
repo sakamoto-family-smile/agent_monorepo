@@ -5,7 +5,7 @@ LiteLLM Proxy と Langfuse をローカルの docker compose で動かす (GCP �
 
 | 部品 | 中身 | 公開先 |
 |---|---|---|
-| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
+| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` / `stock-eval-light` (評価の補助の軽いモデル) | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
 | `litellm-db` | gateway 用の Postgres (バーチャルキー・予算・利用額) | compose 内のみ |
 | `llm-eval` | 評価サービス ([PROPOSAL-0018](../docs/PROPOSALS/0018-stock-report-eval-drift.md))。`eval/` | compose 内と `llm-gateway-agents` (外には出さない) |
 | Langfuse | 公式 compose (`langfuse/upstream-docker-compose.yml`, v4.76.0) + `langfuse/override.yml` | 画面 `127.0.0.1:3000` |
@@ -30,6 +30,13 @@ make key ALIAS=stock-analysis-agent ENV_FILE=../stock-analysis-agent/config/loca
 ```
 
 定額プランの間も、上限は LiteLLM が API 料金換算で数えるので、超えると呼び出しが断られる。
+
+固定パネル・再実行・外れの要因調べ (PROPOSAL-0018 §4.5) は、利用者の分析と予算を分けた別のキーで呼ぶ。
+`PANEL_LLM_GATEWAY_KEY` に書き込まれる (別名は `stock-analysis` / `stock-analysis-next` / `stock-eval-light`、30 日 50 USD、10 回/分)。
+
+```bash
+make panel-key ENV_FILE=../stock-analysis-agent/config/local.env
+```
 
 ## エージェント側の設定 (Agent SDK / Claude Code)
 
@@ -67,6 +74,11 @@ stock-analysis-agent のレポートを 21 営業日後に実績と突き合わ�
 - **週次まとめ (`EVAL_WEEKLY_WEEKDAY` / `EVAL_WEEKLY_TIME`、既定は土曜 12:00)**: 直近 8 週の精度 (95% 信頼区間つき)、判断・確信度の割合の変化 (カイ二乗、同じ期間の TOPIX を併記)、
   ツールの呼び出し回数・長さ・費用・処理時間の分布の変化 (PSI > 0.25 かつ入れ替え検定で p < 0.01)、外れの要因、版の変化を LINE で送る。
   予測帯を外れた分析と検査で問題のあった分析は Langfuse の Annotation Queue (`EVAL_ANNOTATION_QUEUE`) に入れる。評価の項目 `review_cause` も最初に作る
+- **再実行の一致率 (週次)**: エージェントは固定パネルのうち 5 銘柄の入力を四半期ごとに保存し、毎週その入力のまま分析し直す (`run_kind=replay`)。
+  同じ入力の前回と判断が変わった割合を直近 4 週で見て、40% を超えたら週次まとめで知らせる。再実行は採点しない
+- **外れの要因のニュースでの調べ (`EVAL_NEWS_CAUSE_ENABLED`、既定は無効)**: 採点の後、予測帯を外れて要因が「不明」な分析を、
+  エージェントの `POST /internal/news-cause` に頼んで期間中のニュースから 1 行で調べる (gateway の `stock-eval-light` と Brave Search はエージェント側)。
+  見つかれば要因を「個別ニュース」にし、週次まとめに 1 行で出す。`llm-eval news-causes` で 1 回だけ流せる
 - **LINE**: LINE のトークンはエージェントにだけ置く。llm-eval は内部 API (`POST /internal/notify`) に文面を渡し、エージェントが `HEALTH_NOTIFY_USER_IDS` に送る
 
 ```bash

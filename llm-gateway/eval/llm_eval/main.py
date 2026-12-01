@@ -5,6 +5,7 @@
     llm-eval score         # 1 回だけ採点し、Langfuse に送る
     llm-eval daily         # 毎日の検査 (データ源の取得失敗・取り込み/採点の途絶) を 1 回だけ流す
     llm-eval weekly        # 週次の検査とまとめを 1 回だけ流す (--date で期間の終わりを指定)
+    llm-eval news-causes   # 要因が不明な外れを、エージェントにニュースで調べてもらう (1 回だけ)
     llm-eval calibrate-k   # 中立の幅の k を固定パネルの過去データから決める (結果を表示するだけ)
     llm-eval summary       # 採点済みの件数と的中率 (Wilson の 95% 信頼区間つき)
 """
@@ -20,7 +21,16 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
-from llm_eval import calibrate, ingest, langfuse, metrics, notify, scoring, weekly
+from llm_eval import (
+    calibrate,
+    ingest,
+    langfuse,
+    metrics,
+    news_cause,
+    notify,
+    scoring,
+    weekly,
+)
 from llm_eval.config import Settings
 from llm_eval.db import make_engine, outcomes, report_snapshots
 from llm_eval.prices import YFinanceData
@@ -69,6 +79,8 @@ def run_score(settings: Settings, engine: Engine) -> dict:
         # 1 件も採点できず失敗だけなら、株価が取れていないとみなす (最終成功時刻を進めない)
         log.warning("scoring failed for all due reports: %s", counts)
         return counts
+    if settings.news_cause_enabled:
+        counts["news_cause"] = run_news_causes(settings, engine)
     if settings.langfuse_enabled and settings.langfuse_public_key:
         with langfuse.langfuse_client(
             settings.langfuse_host, settings.langfuse_public_key, settings.langfuse_secret_key
@@ -76,6 +88,14 @@ def run_score(settings: Settings, engine: Engine) -> dict:
             counts["langfuse_sent"] = langfuse.post_pending(engine, client)
     ingest.set_state(engine, "score:last_success", datetime.now(UTC).isoformat())
     return counts
+
+
+def run_news_causes(settings: Settings, engine: Engine) -> dict:
+    if not settings.agent_api_token:
+        log.warning("AGENT_API_TOKEN is not set; skip news causes")
+        return {}
+    with ingest.agent_client(settings.agent_api_url, settings.agent_api_token) as client:
+        return news_cause.run(engine, client, settings.news_cause_max)
 
 
 def check_outages(engine: Engine, now: datetime, send, jobs: dict[str, str] | None = None) -> list[str]:
@@ -206,7 +226,8 @@ def _safely(name: str, fn, *args) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="llm-eval")
     parser.add_argument(
-        "command", choices=["serve", "ingest", "score", "daily", "weekly", "calibrate-k", "summary"]
+        "command",
+        choices=["serve", "ingest", "score", "daily", "weekly", "news-causes", "calibrate-k", "summary"],
     )
     parser.add_argument("--date", type=date.fromisoformat, help="weekly: 期間の終わりの日 (JST)")
     args = parser.parse_args(argv)
@@ -224,6 +245,8 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(run_daily(settings, engine), ensure_ascii=False))
     elif args.command == "weekly":
         print(run_weekly(settings, engine, args.date))
+    elif args.command == "news-causes":
+        print(json.dumps(run_news_causes(settings, engine), ensure_ascii=False))
     elif args.command == "calibrate-k":
         data = YFinanceData(history_start=date.today() - timedelta(days=365 * HISTORY_YEARS))
         result = calibrate.calibrate_k(data, sorted(scoring.sector_map()))

@@ -1,6 +1,9 @@
-# Data directories (local only) — ただし data/universe だけはコードの一部として追跡
+# Data directories (local only) — ただし data/universe と固定パネルの定義 (data/eval/panel.json) はコードの一部として追跡
 data/*
 !data/universe/
+!data/eval/
+data/eval/*
+!data/eval/panel.json
 .env
 
 # Python

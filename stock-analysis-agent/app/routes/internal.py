@@ -1,4 +1,5 @@
-"""評価サービス (llm-eval) 向けの内部 API (PROPOSAL-0018)。レポートの読み取りと、管理者への LINE 通知。
+"""評価サービス (llm-eval) 向けの内部 API (PROPOSAL-0018)。レポートの読み取り、管理者への LINE 通知、
+予測帯を外れた分析の要因のニュースでの調べ。
 
 `INTERNAL_API_TOKEN` を設定したときだけ main で組み込む。llm-eval は gateway の内部ネットワークから
 `Authorization: Bearer <token>` を付けて呼ぶ。ローカルの Tailscale Funnel が外に出すのは `/api/line/` だけなので、
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+from datetime import date
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -34,6 +36,14 @@ def _require_token(authorization: str | None = Header(default=None)) -> None:
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token")
+
+
+class NewsCauseRequest(BaseModel):
+    ticker: str = Field(min_length=1, max_length=20, pattern=r"^[0-9A-Za-z.\-^=]+$")
+    company_name: str | None = Field(default=None, max_length=100)
+    start: date
+    end: date
+    excess_return: float | None = None
 
 
 @router.get("/reports", dependencies=[Depends(_require_token)])
@@ -65,3 +75,21 @@ async def notify_admins(notice: Notice):
     for user_id in user_ids:
         await client.push_text(to=user_id, text=notice.text)
     return {"sent": len(user_ids)}
+
+
+@router.post("/news-cause", dependencies=[Depends(_require_token)])
+async def news_cause(req: NewsCauseRequest):
+    """期間中のニュースから、予測帯を外れた要因を 1 行で調べる。NEWS_CAUSE_MODEL が空なら 404。"""
+    from agents.news_cause import explain_miss
+
+    if not config.settings.news_cause_model:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    if req.end < req.start:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="end < start")
+    try:
+        answer = await explain_miss(
+            req.ticker, req.company_name or req.ticker, req.start, req.end, req.excess_return
+        )
+    except TimeoutError:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="timeout") from None
+    return answer.as_dict()

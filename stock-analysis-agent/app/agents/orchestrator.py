@@ -5,13 +5,14 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime
 from typing import AsyncIterator, Optional
 
 from claude_agent_sdk import query, ClaudeAgentOptions
 
 from analytics_platform.observability.hashing import sha256_prefixed
-from models.stock import AnalysisRequest, AnalysisReport, SentimentData
+from models.stock import AnalysisRequest, AnalysisReport, FundamentalData, OHLCVData, SentimentData
 from agents.ticker_resolver import resolve_ticker
 from agents.data_collection import fetch_ohlcv, fetch_fundamentals
 from agents.technical_analysis import compute_indicators
@@ -20,6 +21,7 @@ from agents.forecast import MonteCarloForecaster, ForecastResult
 from agents.market_calendar import market_for_ticker
 from agents.edinet_collector import EdinetFilingResult, collect_filings
 from agents import llm_options
+from agents import panel as panel_mod
 from agents.verdict import parse_verdict, verdict_definition, verdict_instruction
 from instrumentation import get_analytics_logger, get_content_router, get_tracer
 from services.database import ReportEvaluation, save_report
@@ -70,10 +72,10 @@ _SYSTEM_PROMPT = (
 )
 
 
-def _prompt_version(ticker: str) -> str:
+def _prompt_version(ticker: str, *, replay: bool = False) -> str:
     """プロンプト一式 (システムプロンプトと指示の雛形) のハッシュ。データを差し替えても変わらない。
 
-    判断の比較相手が市場で変わるので、市場ごとに版が分かれる。
+    判断の比較相手が市場で変わるので、市場ごとに版が分かれる。再実行 (保存したニュースを使う) も別の版になる。
     """
     template = _build_analysis_prompt(
         ticker=ticker,
@@ -83,6 +85,7 @@ def _prompt_version(ticker: str) -> str:
         fundamental_summary="{fundamental}",
         edinet_section="{edinet}",
         forecast_summary="{forecast}",
+        news_section="{news}" if replay else "",
     ).replace(ticker, "{ticker}")
     return hashlib.sha256((_SYSTEM_PROMPT + "\n" + template).encode()).hexdigest()[:12]
 
@@ -95,7 +98,9 @@ def _build_analysis_prompt(
     fundamental_summary: str,
     edinet_section: str = "",
     forecast_summary: str = "",
+    news_section: str = "",
 ) -> str:
+    """``news_section`` を渡すと再実行の形にする。検索の代わりに、保存したニュースの検索結果を使わせる。"""
     name = company_name or ticker
     forecast_block = (
         f"\n\n## 価格予測（モンテカルロ統計シミュレーション）\n{forecast_summary}"
@@ -113,6 +118,12 @@ def _build_analysis_prompt(
         else ""
     )
     edinet_block = f"\n\n## EDINET 法定開示\n{edinet_section}" if edinet_section else ""
+    news_block = f"\n\n## ニュース（保存した検索結果）\n{news_section}" if news_section else ""
+    sentiment_instr = (
+        "上記「ニュース（保存した検索結果）」だけを使って市場センチメントを分析してください（検索は使えません）"
+        if news_section
+        else f'Brave Searchを使って最新ニュースを検索し、市場センチメントを分析してください（キーワード: "{name} 株価 ニュース"）'
+    )
     edinet_instr = (
         "\n6. **EDINET 法定開示の活用**: 上記の有価証券報告書 / 四半期報告書を活用してください。 "
         "**主要財務数値 (XBRL 抽出) は本 prompt に表として含まれている**ので、 YoY や "
@@ -130,12 +141,12 @@ def _build_analysis_prompt(
 {technical_summary}
 
 ## ファンダメンタルズ
-{fundamental_summary}{edinet_block}{forecast_block}
+{fundamental_summary}{edinet_block}{news_block}{forecast_block}
 
 ## 分析指示
 1. **テクニカル分析**: トレンド、サポート/レジスタンス、オシレーター（RSI, MACD）、ボリンジャーバンドの状態を分析してください
 2. **ファンダメンタル分析**: バリュエーション（PER, PBR）、収益性、財務健全性を評価してください
-3. **センチメント分析**: Brave Searchを使って最新ニュースを検索し、市場センチメントを分析してください（キーワード: "{name} 株価 ニュース"）
+3. **センチメント分析**: {sentiment_instr}
 4. **総合評価**: 強気/中立/弱気の判断と、その根拠を明確に示してください（{verdict_definition(ticker)}）
 5. **リスク要因**: 主要なダウンサイドリスクを列挙してください{edinet_instr}{forecast_instr}
 
@@ -356,7 +367,29 @@ def _write_mcp_config(workspace_dir: str, proxy_url: str) -> None:
     logger.debug("MCP config written to %s", mcp_config_path)
 
 
-async def run_analysis(request: AnalysisRequest) -> AsyncIterator[dict]:
+@dataclass(frozen=True)
+class AnalysisContext:
+    """利用者以外の分析 (固定パネル・再実行) の指定 (PROPOSAL-0018 §4.5)。
+
+    - ``capture_snapshot``: この分析の入力を、再実行用に保存する
+    - ``replay``: 保存した入力のまま分析し直す (株価・EDINET は取り直さず、検索も使わせない)
+    - ``gateway_key``: 予算を分けた gateway のキー (空なら LLM_GATEWAY_KEY)
+    """
+
+    run_kind: str = "user"
+    panel_version: str | None = None
+    company_name: str | None = None
+    gateway_key: str | None = None
+    capture_snapshot: bool = False
+    replay: panel_mod.Snapshot | None = None
+
+
+NEWS_TOOL_PREFIX = "mcp__brave-search"
+
+
+async def run_analysis(
+    request: AnalysisRequest, context: AnalysisContext | None = None
+) -> AsyncIterator[dict]:
     """Run full stock analysis pipeline.
 
     Observability: 各ステップで span を作り、`tool_invocation` / `llm_call` /
@@ -391,7 +424,13 @@ async def run_analysis(request: AnalysisRequest) -> AsyncIterator[dict]:
 
         try:
             async for event in _run_analysis_inner(
-                request, session_id=session_id, trace_id=trace_id, al=al, cr=cr, tracer=tracer
+                request,
+                session_id=session_id,
+                trace_id=trace_id,
+                al=al,
+                cr=cr,
+                tracer=tracer,
+                context=context or AnalysisContext(),
             ):
                 yield event
         except Exception as exc:
@@ -503,8 +542,11 @@ def _build_evaluation(
     *,
     ticker: str = "",
     input_status: dict | None = None,
+    context: "AnalysisContext | None" = None,
+    snapshot_uri: str | None = None,
 ) -> ReportEvaluation:
     """採点用に、分析時点の判断と予測帯と版を取り出す (PROPOSAL-0014 / 0018)。"""
+    ctx = context or AnalysisContext()
     verdict = parse_verdict(report_text)
     has_forecast = forecast is not None and bool(forecast.bands) and bool(forecast.dates)
     return ReportEvaluation(
@@ -519,10 +561,83 @@ def _build_evaluation(
         forecast_bands=(
             {p: float(path[-1]) for p, path in forecast.bands.items()} if has_forecast else None
         ),
-        prompt_version=_prompt_version(ticker) if ticker else None,
+        prompt_version=_prompt_version(ticker, replay=bool(ctx.replay)) if ticker else None,
         code_version=settings.code_version,
         input_status=input_status,
+        run_kind=ctx.run_kind,
+        panel_version=ctx.panel_version,
+        input_snapshot_uri=snapshot_uri,
     )
+
+
+@dataclass(frozen=True)
+class _ResolvedFromSnapshot:
+    """再実行では銘柄を解決し直さない (resolve_ticker の結果と同じ形)。"""
+
+    ticker: str
+    company_name: str
+    confidence: float = 1.0
+    source: str = "replay"
+
+
+def _tool_query(block) -> str:
+    raw = getattr(block, "input", None) or {}
+    if isinstance(raw, dict):
+        return str(raw.get("query") or raw.get("q") or json.dumps(raw, ensure_ascii=False))
+    return str(raw)
+
+
+def _tool_result_text(block) -> str:
+    raw = getattr(block, "content", None)
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        return "\n".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in raw
+        )
+    return ""
+
+
+def _snapshot_id(uri: str) -> str:
+    """保存した入力の識別子 ({四半期}:{銘柄})。llm-eval は同じ入力の再実行どうしを比べる。"""
+    parts = os.path.normpath(uri).split(os.sep)
+    return f"{parts[-3]}:{parts[-2]}" if len(parts) >= 3 else uri
+
+
+def _capture_snapshot(
+    *,
+    ticker: str,
+    company_name: str,
+    ohlcv,
+    fundamentals,
+    edinet_section: str,
+    filings: list[EdinetFilingResult],
+    workspace_dir: str,
+    edinet_ok: bool,
+    news: list[dict[str, str]],
+) -> str | None:
+    """再実行用に入力を保存する。失敗しても分析は止めない。"""
+    try:
+        pdfs = [
+            os.path.join(workspace_dir, "edinet", f"{f.metadata.document_id}.pdf") for f in filings
+        ]
+        snap = panel_mod.save_snapshot(
+            settings.resolved_panel_snapshot_dir,
+            ticker=ticker,
+            company_name=company_name,
+            today=date.today(),
+            ohlcv=[row.model_dump(mode="json") for row in ohlcv or []],
+            fundamentals=fundamentals.model_dump(mode="json") if fundamentals else None,
+            edinet_section=edinet_section,
+            edinet_pdfs=pdfs,
+            edinet_ok=edinet_ok,
+            edinet_filings=len(filings),
+            news=news,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("failed to save the panel snapshot for %s", ticker)
+        return None
+    return snap.uri
 
 
 async def _run_analysis_inner(
@@ -533,16 +648,21 @@ async def _run_analysis_inner(
     al,
     cr,
     tracer,
+    context: AnalysisContext,
 ) -> AsyncIterator[dict]:
     """run_analysis の本体 (旧実装そのまま + 計装ポイント)。"""
-    # Step 1: Resolve ticker
-    resolve_result = await resolve_ticker(request.query)
+    snap = context.replay
+    # Step 1: Resolve ticker (再実行は保存した銘柄のまま)
+    if snap is not None:
+        resolve_result = _ResolvedFromSnapshot(snap.ticker, snap.company_name)
+    else:
+        resolve_result = await resolve_ticker(request.query)
     ticker = resolve_result.ticker
-    company_name = resolve_result.company_name or request.query
+    company_name = context.company_name or resolve_result.company_name or request.query
 
     logger.info(
-        "Resolved '%s' -> %s (confidence=%.2f, source=%s)",
-        request.query, ticker, resolve_result.confidence, resolve_result.source
+        "Resolved '%s' -> %s (confidence=%.2f, source=%s, run_kind=%s)",
+        request.query, ticker, resolve_result.confidence, resolve_result.source, context.run_kind
     )
 
     al.emit(
@@ -567,10 +687,14 @@ async def _run_analysis_inner(
     async def _none() -> None:
         return None
 
-    ohlcv, fundamentals = await asyncio.gather(
-        fetch_ohlcv(ticker, request.period),
-        fetch_fundamentals(ticker) if "fundamental" in request.analysis_types else _none(),
-    )
+    if snap is not None:
+        ohlcv = [OHLCVData(**row) for row in snap.ohlcv]
+        fundamentals = FundamentalData(**snap.fundamentals) if snap.fundamentals else None
+    else:
+        ohlcv, fundamentals = await asyncio.gather(
+            fetch_ohlcv(ticker, request.period),
+            fetch_fundamentals(ticker) if "fundamental" in request.analysis_types else _none(),
+        )
 
     # Step 3: Technical analysis
     technical = None
@@ -596,20 +720,30 @@ async def _run_analysis_inner(
     # Step 6: LLM analysis via Claude Agent SDK
     workspace_dir = os.path.join(settings.data_dir, "workspace")
     os.makedirs(workspace_dir, exist_ok=True)
-    _write_mcp_config(workspace_dir, settings.mcp_proxy_url)
+    if snap is None:
+        _write_mcp_config(workspace_dir, settings.mcp_proxy_url)
+    else:
+        # 再実行は検索を使わせない。Brave Search の MCP 設定がない作業場所で動かす
+        workspace_dir = os.path.join(settings.data_dir, "workspace_replay")
+        os.makedirs(workspace_dir, exist_ok=True)
 
     # Step 6.5: EDINET 法定開示書類を取得 (proposal 0006 Phase 1d)。
     # EDINET_ENABLED=false / 未上場 / 米国株 等の場合は空 list 返却で skip。
     edinet_section = ""
     edinet_ok = True
-    try:
-        filings = await collect_filings(ticker)
-    except Exception:  # noqa: BLE001 — EDINET 経路の失敗で全体を落とさない
-        logger.exception("EDINET collection failed (continuing without EDINET data)")
-        filings = []
-        edinet_ok = False
-    if filings:
-        edinet_section = _materialize_edinet_filings(filings, workspace_dir)
+    filings: list[EdinetFilingResult] = []
+    if snap is not None:
+        edinet_section, edinet_ok = snap.edinet_section, snap.edinet_ok
+    else:
+        try:
+            filings = await collect_filings(ticker)
+        except Exception:  # noqa: BLE001 — EDINET 経路の失敗で全体を落とさない
+            logger.exception("EDINET collection failed (continuing without EDINET data)")
+            filings = []
+            edinet_ok = False
+        if filings:
+            edinet_section = _materialize_edinet_filings(filings, workspace_dir)
+    edinet_filings = snap.edinet_filings if snap is not None else len(filings)
 
     prompt = _build_analysis_prompt(
         ticker=ticker,
@@ -619,20 +753,24 @@ async def _run_analysis_inner(
         fundamental_summary=_format_fundamental_summary(fundamentals),
         edinet_section=edinet_section,
         forecast_summary=_format_forecast_summary(forecast),
+        news_section=panel_mod.format_news_section(snap.news) if snap is not None else "",
     )
 
+    allowed_tools = ["Read", "Glob", "Grep"]
+    disallowed_tools = list(llm_options.DISALLOWED_TOOLS)
+    if snap is None:
+        allowed_tools.append(f"{NEWS_TOOL_PREFIX}__*")
+    else:
+        disallowed_tools.append(NEWS_TOOL_PREFIX)
     options = ClaudeAgentOptions(
         model=settings.llm_model,
         permission_mode="bypassPermissions",
         cwd=workspace_dir,
         system_prompt=_SYSTEM_PROMPT,
-        env=llm_options.claude_env(settings, trace_id),
+        env=llm_options.claude_env(settings, trace_id, gateway_key=context.gateway_key),
         settings=llm_options.claude_settings(settings),
-        allowed_tools=[
-            "Read", "Glob", "Grep",
-            "mcp__brave-search__*",
-        ],
-        disallowed_tools=list(llm_options.DISALLOWED_TOOLS),
+        allowed_tools=allowed_tools,
+        disallowed_tools=disallowed_tools,
     )
 
     _sentinel = object()
@@ -643,6 +781,8 @@ async def _run_analysis_inner(
     tool_calls: dict[str, int] = {}             # tool name -> 呼び出し回数 (入力のドリフト検査用)
     tool_ids: dict[str, str] = {}               # tool_use_id -> tool name (失敗の集計用)
     tool_errors: dict[str, int] = {}            # tool name -> 失敗した回数
+    news_queries: dict[str, str] = {}           # tool_use_id -> 検索語 (再実行用に保存する)
+    news_results: list[dict[str, str]] = []
     run_stats: dict = {}
     message_index = 0
 
@@ -697,10 +837,17 @@ async def _run_analysis_inner(
                             name = getattr(block, "name", None) or "unknown"
                             tool_calls[name] = tool_calls.get(name, 0) + 1
                             tool_ids[getattr(block, "id", "") or ""] = name
+                            if context.capture_snapshot and name.startswith(NEWS_TOOL_PREFIX):
+                                news_queries[getattr(block, "id", "") or ""] = _tool_query(block)
                         elif block_cls == "ToolResultBlock":
+                            use_id = getattr(block, "tool_use_id", "") or ""
                             if getattr(block, "is_error", False):
-                                name = tool_ids.get(getattr(block, "tool_use_id", "") or "", "unknown")
+                                name = tool_ids.get(use_id, "unknown")
                                 tool_errors[name] = tool_errors.get(name, 0) + 1
+                            elif use_id in news_queries:
+                                news_results.append(
+                                    {"query": news_queries[use_id], "result": _tool_result_text(block)}
+                                )
                         elif hasattr(block, 'text'):
                             report_text_parts.append(block.text)
 
@@ -732,13 +879,34 @@ async def _run_analysis_inner(
         ohlcv,
         fundamentals,
         edinet_ok=edinet_ok,
-        edinet_filings=len(filings),
+        edinet_filings=edinet_filings,
         tool_calls=tool_calls,
         tool_errors=tool_errors,
         run_stats=run_stats,
     )
+    snapshot_uri = snap.uri if snap is not None else None
+    if context.capture_snapshot and snap is None:
+        snapshot_uri = _capture_snapshot(
+            ticker=ticker,
+            company_name=company_name,
+            ohlcv=ohlcv,
+            fundamentals=fundamentals,
+            edinet_section=edinet_section,
+            filings=filings,
+            workspace_dir=workspace_dir,
+            edinet_ok=edinet_ok,
+            news=news_results,
+        )
+    if snapshot_uri:
+        input_status["snapshot_id"] = _snapshot_id(snapshot_uri)
     evaluation = _build_evaluation(
-        report.report_text, forecast, trace_id, ticker=ticker, input_status=input_status
+        report.report_text,
+        forecast,
+        trace_id,
+        ticker=ticker,
+        input_status=input_status,
+        context=context,
+        snapshot_uri=snapshot_uri,
     )
     if evaluation.stance is None:
         logger.warning("総合判断を読み取れませんでした ticker=%s trace_id=%s", ticker, trace_id)

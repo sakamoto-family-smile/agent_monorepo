@@ -99,11 +99,15 @@ def check_report(report: dict[str, Any], now: datetime | None = None) -> dict[st
     created = parse_created_at(report.get("created_at"))
     expected = expected_base_date(created, market_for_ticker(report["ticker"])) if created else None
     mismatches = number_mismatches(text, bands, report.get("base_close"))
+    # 再実行は保存した過去の入力で分析するので、基準日が古いのは正しい
+    stale = (base < expected) if (base and expected) else (base is None)
+    if report.get("run_kind") == "replay":
+        stale = False
     return {
         "report_id": report["id"],
         "checked_at": now or datetime.now(UTC),
         "expected_base_date": expected,
-        "stale_input": (base < expected) if (base and expected) else (base is None),
+        "stale_input": stale,
         "stance_missing": not report.get("stance"),
         "disclaimer_missing": (not all(k in text for k in _DISCLAIMER_KEYS)) if bands else None,
         "number_mismatch": bool(mismatches),

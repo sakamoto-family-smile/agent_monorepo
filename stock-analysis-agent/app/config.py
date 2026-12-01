@@ -76,6 +76,25 @@ class Settings:
     internal_api_token: str = os.getenv("INTERNAL_API_TOKEN", "")
     # レポートに残すイメージの版 (Dockerfile の ARG CODE_VERSION)
     code_version: str = os.getenv("CODE_VERSION", "unknown")
+    # 固定パネル (土曜 08:00) と再実行 (土曜 09:00)。分析は LINE に送らない (PROPOSAL-0018 §4.5)
+    panel_enabled: bool = os.getenv("PANEL_ENABLED", "false").lower() == "true"
+    panel_weekday: int = int(os.getenv("PANEL_WEEKDAY", "5"))  # 0=月 … 5=土
+    panel_time: str = os.getenv("PANEL_TIME", "08:00")
+    replay_enabled: bool = os.getenv("REPLAY_ENABLED", "false").lower() == "true"
+    replay_time: str = os.getenv("REPLAY_TIME", "09:00")
+    panel_path: str = os.getenv("PANEL_PATH", "data/eval/panel.json")
+    # 再実行用に保存した入力の置き場所 (DATA_DIR の下)
+    panel_snapshot_dir: str = os.getenv("PANEL_SNAPSHOT_DIR", "")
+    # パネル・再実行・外れの要因調べで使う gateway のキー (予算を利用者の分析と分ける)。空なら LLM_GATEWAY_KEY
+    panel_llm_gateway_key: str = os.getenv("PANEL_LLM_GATEWAY_KEY", "")
+    # 外れの要因をニュースで調べる軽いモデル (POST /internal/news-cause)。空なら API を出さない。
+    # NEWS_CAUSE_MODEL は CLI が知っているモデル ID、NEWS_CAUSE_GATEWAY_MODEL は gateway の別名
+    news_cause_model: str = os.getenv("NEWS_CAUSE_MODEL", "")
+    news_cause_gateway_model: str = os.getenv("NEWS_CAUSE_GATEWAY_MODEL", "stock-eval-light")
+
+    @property
+    def resolved_panel_snapshot_dir(self) -> str:
+        return self.panel_snapshot_dir or os.path.join(self.data_dir, "panel")
 
     # Finnhub（未設定の場合はJSONユニバースのみを使用）
     finnhub_api_key: str = os.getenv("FINNHUB_API_KEY", "")

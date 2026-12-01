@@ -9,6 +9,10 @@ model_list:
   - model_name: stock-analysis-next
     litellm_params:
       model: anthropic/claude-opus-5-5
+  # 評価の補助 (予測帯を外れた要因をニュースで調べる。PROPOSAL-0018 §4.6)。軽いモデルでよい
+  - model_name: stock-eval-light
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
