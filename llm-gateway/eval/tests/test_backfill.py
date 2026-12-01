@@ -77,7 +77,8 @@ def test_pick_takes_the_top_and_random_controls_from_the_rest():
     assert a == b  # 種は基準日で決まる
     tops = [p for p in a if not p["control"]]
     ctrls = [p for p in a if p["control"]]
-    assert [p["rank"] for p in tops] == sorted(p["rank"] for p in tops) and len(tops) == 4
+    # 点数の高い順 (同点の並びは pandas の版で変わりうるので、順位ではなく点数で確かめる)
+    assert [p["score"] for p in tops] == sorted((p["score"] for p in tops), reverse=True) and len(tops) == 4
     assert len(ctrls) == 2 and all(p["rank"] > len(close.columns) // 10 for p in ctrls)
     assert not {p["ticker"] for p in tops} & {p["ticker"] for p in ctrls}
 
