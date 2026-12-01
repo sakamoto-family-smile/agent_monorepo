@@ -7,7 +7,7 @@
 | **Created** | 2026-11-29 |
 | **Updated** | 2026-12-02 |
 | **Target** | llm-gateway（llm-eval）+ stock-analysis-agent |
-| **Related PRs** | #297 |
+| **Related PRs** | #297, #302 |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
