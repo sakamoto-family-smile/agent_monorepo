@@ -222,6 +222,16 @@ class Settings:
     # 定期処理の最終成功時刻を残すファイル (再起動をまたいで取りこぼしを判定する)
     scheduler_state_path: str = os.getenv("SCHEDULER_STATE_PATH", "data/scheduler_state.json")
 
+    # ── 多段の絞り込み (PROPOSAL-0020)。既定は無効 ──
+    # 段 1: 日本株 約 1000 銘柄の値動きの因子の点数を、毎日 SCREEN_STAGE1_TIME (JST) に保存する。
+    # ユニバースは月に 1 回、JPX の上場銘柄一覧から平均売買代金の上位 SCREEN_UNIVERSE_SIZE 銘柄を選ぶ
+    screen_stage1_enabled: bool = os.getenv("SCREEN_STAGE1_ENABLED", "false").lower() == "true"
+    screen_stage1_time: str = os.getenv("SCREEN_STAGE1_TIME", "20:00")
+    screen_universe_size: int = int(os.getenv("SCREEN_UNIVERSE_SIZE", "1000"))
+    screen_stage1_top: int = int(os.getenv("SCREEN_STAGE1_TOP", "100"))
+    # 空なら stock_factors の既定 (JPX の公開 URL)
+    screen_jpx_list_url: str = os.getenv("SCREEN_JPX_LIST_URL", "")
+
     @property
     def health_notify_user_id_list(self) -> list[str]:
         return [u.strip() for u in self.health_notify_user_ids.split(",") if u.strip()]

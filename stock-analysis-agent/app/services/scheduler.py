@@ -10,6 +10,7 @@ GCP では Cloud Run Job + Scheduler を使うので、どのジョブも既定�
 - health        HEALTH_CHECK_INTERVAL_SECONDS ごと。監視項目を見て、変化があれば管理者に LINE
 - panel         毎週 PANEL_WEEKDAY の PANEL_TIME (JST)。固定パネルの分析 (PROPOSAL-0018 §4.5)
 - replay        毎週 PANEL_WEEKDAY の REPLAY_TIME (JST)。保存した入力での再実行
+- screen_stage1 毎日 SCREEN_STAGE1_TIME (JST)。日本株 約 1000 銘柄の段 1 の点数を保存 (PROPOSAL-0020)
 
 日次ジョブは再起動をまたいで最終成功時刻を SCHEDULER_STATE_PATH に残し、止まっている間に
 過ぎた回は起動後すぐ 1 回実行する。失敗したら RETRY_DELAY 後にやり直す。
@@ -222,6 +223,12 @@ async def _edinet_index_job() -> None:
         raise RuntimeError(f"EDINET index: {summary['failed_days']} 日分の取得に失敗しました")
 
 
+async def _screen_stage1_job() -> None:
+    from agents.screening.stage1 import run_stage1
+
+    logger.info("screen stage1 job: %s", await run_stage1())
+
+
 async def _backup_job() -> None:
     from services.backup import run_backup
 
@@ -291,6 +298,9 @@ def build_scheduler() -> Scheduler | None:
         jobs.append(
             Job("replay", _replay_job, daily_at=parse_hhmm(s.replay_time), weekday=s.panel_weekday, ping=False)
         )
+    if s.screen_stage1_enabled:
+        # 株価の取得に数分かかるので DB のロックは取らない (書き込みは最後の短いトランザクションだけ)
+        jobs.append(Job("screen_stage1", _screen_stage1_job, daily_at=parse_hhmm(s.screen_stage1_time)))
     if s.health_check_enabled:
         jobs.append(
             Job("health", _make_health_job(ref, ping), interval=timedelta(seconds=s.health_check_interval_seconds))

@@ -83,7 +83,7 @@ docs/PROPOSALS/NNNN-short-kebab-title.md
 | [0017](0017-video-understanding-mcp.md) | YouTube などの動画を Claude Code が「見て・聞いて」理解するための video-understanding（CLI + MCP） | video-understanding (新規 cross-agent ツール) | Implemented |
 | [0018](0018-stock-report-eval-drift.md) | stock-analysis-agent のレポート精度とドリフトの監視（固定パネル・外乱の切り分けを含む） | stock-analysis-agent + llm-gateway | Draft |
 | [0019](0019-stock-paper-trading-sim.md) | stock-analysis-agent の判断に従った仮想売買のシミュレーターと、その結果のフィードバック | llm-gateway（llm-eval）+ stock-analysis-agent | Draft |
-| [0020](0020-stock-multistage-screening.md) | 日本株 約 1000 銘柄からの多段の絞り込みと、分析する銘柄の自動の選定 | stock-analysis-agent + llm-gateway（llm-eval） | Draft |
+| [0020](0020-stock-multistage-screening.md) | 日本株 約 1000 銘柄からの多段の絞り込みと、分析する銘柄の自動の選定 | stock-analysis-agent + llm-gateway（llm-eval） | Implementing |
 
 新しい提案を作るたびに上記表に 1 行追加する (forget-me-not)。
 

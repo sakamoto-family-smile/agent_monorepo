@@ -7,7 +7,7 @@
 # 生成し、要約 Flex / チャート画像 / 全文 Markdown を LINE に返す。
 #
 # build context は **リポジトリルート** であること必須:
-#   pyproject.toml が path dep (`../analytics-platform` / `../edinet-client`) を持つため。
+#   pyproject.toml が path dep (`../analytics-platform` / `../edinet-client` / `../stock-factors`) を持つため。
 #   DOCKER_BUILDKIT=1 docker build -f stock-analysis-agent/Dockerfile -t stock-analysis-agent:local .
 #
 # Claude Agent SDK は `claude` CLI (npm @anthropic-ai/claude-code) を subprocess 起動
@@ -31,6 +31,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /uvx /usr/local/bin/
 # venv は /app/.venv に作り、runtime でも同じ /app/.venv に置いて shebang を揃える。
 COPY analytics-platform /analytics-platform
 COPY edinet-client /edinet-client
+COPY stock-factors /stock-factors
 COPY stock-analysis-agent/pyproject.toml stock-analysis-agent/uv.lock /app/
 
 WORKDIR /app

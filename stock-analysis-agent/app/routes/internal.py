@@ -1,5 +1,5 @@
-"""評価サービス (llm-eval) 向けの内部 API (PROPOSAL-0018)。レポートの読み取り、管理者への LINE 通知、
-予測帯を外れた分析の要因のニュースでの調べ。
+"""評価サービス (llm-eval) 向けの内部 API (PROPOSAL-0018 / 0020)。レポート・絞り込みの点数の読み取り、
+管理者への LINE 通知、予測帯を外れた分析の要因のニュースでの調べ。
 
 `INTERNAL_API_TOKEN` を設定したときだけ main で組み込む。llm-eval は gateway の内部ネットワークから
 `Authorization: Bearer <token>` を付けて呼ぶ。ローカルの Tailscale Funnel が外に出すのは `/api/line/` だけなので、
@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 import config
 from services.database import list_reports_for_eval
 from services.line_client import get_line_bot_client
+from services.screening_repo import MAX_RUNS_PER_PAGE, list_runs_for_eval
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,20 @@ async def reports_for_eval(
     reports = await list_reports_for_eval(since_id=since_id, limit=limit)
     next_since_id = reports[-1]["id"] if reports else since_id
     return {"reports": reports, "next_since_id": next_since_id}
+
+
+@router.get("/screens", dependencies=[Depends(_require_token)])
+async def screens_for_eval(
+    since_id: int = Query(default=0, ge=0),
+    limit: int = Query(default=1, ge=1, le=MAX_RUNS_PER_PAGE),
+):
+    """id が since_id より大きい絞り込みの回を、銘柄ごとの点数つきで古い順に返す (PROPOSAL-0020)。
+
+    1 回に約 1000 銘柄あるので、既定は 1 回ずつ。next_since_id で続きを取る。
+    """
+    runs = await list_runs_for_eval(since_id=since_id, limit=limit)
+    next_since_id = runs[-1]["id"] if runs else since_id
+    return {"runs": runs, "next_since_id": next_since_id}
 
 
 class Notice(BaseModel):

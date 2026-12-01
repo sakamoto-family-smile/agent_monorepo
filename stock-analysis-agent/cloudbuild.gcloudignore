@@ -1,5 +1,5 @@
 # stock-analysis-agent Cloud Build 専用 ignore file。
-# build context はリポジトリルート、analytics-platform / edinet-client /
+# build context はリポジトリルート、analytics-platform / edinet-client / stock-factors /
 # stock-analysis-agent を必要とするが、それ以外の agent は不要。
 
 # VCS
@@ -60,11 +60,12 @@ piyolog-analytics/
 security-platform/
 tech-news-agent/
 
-# analytics-platform / edinet-client は source のみ (tests / docs / terraform は不要)
+# analytics-platform / edinet-client / stock-factors は source のみ (tests / docs / terraform は不要)
 analytics-platform/tests/
 analytics-platform/terraform/
 analytics-platform/docs/
 edinet-client/tests/
+stock-factors/tests/
 
 # stock-analysis-agent 自身の tests / terraform / docs は image に不要
 stock-analysis-agent/tests/

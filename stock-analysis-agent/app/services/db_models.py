@@ -146,6 +146,62 @@ class EdinetDocument(Base):
     )
 
 
+# ── 多段の絞り込み (PROPOSAL-0020) ──────────────────────────────────────────
+
+
+class UniverseMember(Base):
+    """月ごとのユニバース (JPX の上場銘柄一覧から、平均売買代金の上位)。``version`` は ``YYYY-MM``。"""
+
+    __tablename__ = "universe_members"
+
+    version: Mapped[str] = mapped_column(String, primary_key=True)
+    ticker: Mapped[str] = mapped_column(String, primary_key=True)
+    code: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str | None] = mapped_column(String, nullable=True)
+    market: Mapped[str] = mapped_column(String, nullable=False)  # prime / standard / growth
+    sector33: Mapped[str | None] = mapped_column(String, nullable=True)
+    sector17: Mapped[str | None] = mapped_column(String, nullable=True)
+    avg_trading_value: Mapped[float | None] = mapped_column(Float, nullable=True)  # 20 営業日の平均 (円)
+    value_rank: Mapped[int] = mapped_column(Integer, nullable=False)
+    listed_as_of: Mapped[str | None] = mapped_column(String, nullable=True)  # JPX の一覧の日付 YYYY-MM-DD
+    created_at: Mapped[str] = mapped_column(String, server_default=_NOW)
+
+
+class ScreenRun(Base):
+    """絞り込みの 1 回分 (段・版・基準日)。"""
+
+    __tablename__ = "screen_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    stage: Mapped[int] = mapped_column(Integer, nullable=False)  # 1 / 2
+    version: Mapped[str] = mapped_column(String, nullable=False)  # 因子・重みの版 (例 s1-v1)
+    base_date: Mapped[str] = mapped_column(String, nullable=False)  # 価格の最終日 YYYY-MM-DD
+    universe_version: Mapped[str] = mapped_column(String, nullable=False)
+    n_universe: Mapped[int] = mapped_column(Integer, nullable=False)
+    n_scored: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, server_default=_NOW)
+
+    __table_args__ = (
+        UniqueConstraint("stage", "version", "base_date", name="uq_screen_runs_stage_version_date"),
+    )
+
+
+class ScreenScore(Base):
+    """1 回の絞り込みの銘柄ごとの点数。"""
+
+    __tablename__ = "screen_scores"
+
+    run_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ticker: Mapped[str] = mapped_column(String, primary_key=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rank: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1 が最上位。点数なしは NULL
+    selected: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    control: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))  # 段 2 以降の対照
+    sector33: Mapped[str | None] = mapped_column(String, nullable=True)
+    factors: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: 因子の値
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)  # 段 2 の理由 (段 1 は NULL)
+
+
 __all__ = [
     "Base",
     "TickerDictionary",
@@ -154,4 +210,7 @@ __all__ = [
     "Alert",
     "EdinetDocument",
     "WatchlistItem",
+    "UniverseMember",
+    "ScreenRun",
+    "ScreenScore",
 ]

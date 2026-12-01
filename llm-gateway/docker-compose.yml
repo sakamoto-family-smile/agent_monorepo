@@ -52,6 +52,9 @@ services:
   llm-eval:
     build:
       context: eval
+      # path dep の stock-factors (PROPOSAL-0020) をリポジトリルートから渡す
+      additional_contexts:
+        factors: ../stock-factors
     # worktree で build しても本番のイメージを上書きしないよう、タグは LLM_EVAL_TAG で変えられるようにする
     image: llm-eval:${LLM_EVAL_TAG:-local}
     env_file:

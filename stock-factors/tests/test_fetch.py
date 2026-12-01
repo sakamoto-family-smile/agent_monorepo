@@ -1,0 +1,66 @@
+from datetime import date
+
+import numpy as np
+import pandas as pd
+
+from stock_factors.fetch import download_bars
+
+
+def _fake(calls):
+    def download(tickers, start, end, **kwargs):
+        calls.append(list(tickers))
+        idx = pd.DatetimeIndex(["2026-11-26", "2026-11-27"])
+        cols = pd.MultiIndex.from_product([["Close", "Volume"], tickers])
+        data = np.arange(len(idx) * len(cols), dtype=float).reshape(len(idx), len(cols))
+        return pd.DataFrame(data, index=idx, columns=cols)
+
+    return download
+
+
+def test_downloads_in_batches_and_joins_columns():
+    calls: list[list[str]] = []
+    slept: list[float] = []
+    close, volume = download_bars(
+        ["A", "B", "C"],
+        date(2026, 11, 26),
+        date(2026, 11, 27),
+        batch_size=2,
+        download=_fake(calls),
+        sleep=slept.append,
+    )
+    assert calls == [["A", "B"], ["C"]]
+    assert list(close.columns) == ["A", "B", "C"] and list(volume.columns) == ["A", "B", "C"]
+    assert len(close) == 2 and slept == [1.0]
+
+
+def test_retries_then_gives_up_quietly():
+    attempts = []
+
+    def failing(**kwargs):
+        attempts.append(1)
+        raise RuntimeError("rate limited")
+
+    close, volume = download_bars(
+        ["A"], date(2026, 1, 1), date(2026, 1, 2), download=failing, sleep=lambda s: None
+    )
+    assert len(attempts) == 3 and close.empty and volume.empty
+
+
+def test_refetches_tickers_that_came_back_empty_once():
+    calls: list[list[str]] = []
+
+    def download(tickers, start, end, **kwargs):
+        calls.append(list(tickers))
+        idx = pd.DatetimeIndex(["2026-11-27"])
+        cols = pd.MultiIndex.from_product([["Close", "Volume"], tickers])
+        df = pd.DataFrame(1.0, index=idx, columns=cols)
+        if len(calls) == 1:  # 最初は B がレート制限で空
+            df[("Close", "B")] = np.nan
+        return df
+
+    close, volume = download_bars(
+        ["A", "B"], date(2026, 11, 27), date(2026, 11, 27), download=download, sleep=lambda s: None
+    )
+    assert calls == [["A", "B"], ["B"]]
+    assert close.notna().all().all() and set(close.columns) == {"A", "B"}
+    assert list(volume.columns) == list(close.columns)

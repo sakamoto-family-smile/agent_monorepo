@@ -37,6 +37,8 @@ dependencies = [
     # extras を `edinet-client` (extras なし) に差し替える。
     "edinet-client[xbrl]",
     "holidays>=0.60",
+    # 多段の絞り込みの段 1 の因子 (PROPOSAL-0020)。llm-eval の過去の検証と同じ計算にする
+    "stock-factors",
 ]
 
 [project.optional-dependencies]
@@ -48,6 +50,7 @@ edinet-gcs = [
 [tool.uv.sources]
 analytics-platform = { path = "../analytics-platform" }
 edinet-client = { path = "../edinet-client" }
+stock-factors = { path = "../stock-factors" }
 
 [build-system]
 requires = ["hatchling"]

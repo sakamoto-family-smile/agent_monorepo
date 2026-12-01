@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Status** | Draft |
+| **Status** | Implementing |
 | **Author** | @sakamoto-family-smile |
 | **Created** | 2026-11-29 |
 | **Updated** | 2026-11-29 |
 | **Target** | stock-analysis-agent + llm-gateway（llm-eval） |
-| **Related PRs** | (none yet) |
+| **Related PRs** | #298, #300 |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
@@ -166,7 +166,7 @@ llm-eval
 
 ### 4.2 データモデル
 
-**stock-analysis-agent（Alembic `0007_screening`）**
+**stock-analysis-agent（Alembic `0006_screening`。PR1 はテーブルの追加だけ）**
 
 | テーブル | キー | 内容 |
 |---|---|---|
@@ -175,7 +175,7 @@ llm-eval
 | `screen_scores` | (`run_id`, `ticker`) | 点数、順位、選ばれたか、対照か、因子の値（JSON）、段 2 の理由（1〜2 行） |
 | `fundamentals` | (`ticker`, `doc_id`) | EDINET の書類から取った数字（売上・営業利益・純利益・純資産・会社予想）と **提出日** |
 
-`reports` には、5 営業日の判断（`stance_5d`・`confidence_5d`）と、`as_of` の分析の基準日（`as_of`）の列を足す。
+`reports` には、5 営業日の判断（`stance_5d`・`confidence_5d`）と、`as_of` の分析の基準日（`as_of`）の列を足す（PR2、Alembic `0007`）。
 
 `fundamentals` は提出日をキーに持つので、ある日の点数は、その日までに提出された書類だけで計算する。
 
@@ -183,11 +183,13 @@ llm-eval
 
 | テーブル | 内容 |
 |---|---|
+| `screen_runs` | 取り込んだ回。採点するのは週の最後の営業日の回だけ（`week_end`）。状態は pending / scored / skipped / error |
 | `screen_snapshots` | 取り込んだ点数（`screen_scores` の写し） |
 | `screen_outcomes` | 21 営業日後のリターン、TOPIX 比、業種の超過分（0018 の採点と同じ計算） |
 | `screen_stats` | 段・版・週ごとの IC、上位 10% の超過、対照との差、信頼区間 |
 | `outcomes_short` | 5 営業日の判断の採点（既存の `outcomes` は変えない） |
 | `outcomes_resid` | 因子を除いた個別部分のリターンと、その採点 |
+| `screen_bars` | 過去の検証に使う日足（調整後の終値・出来高）。1 銘柄 1 行に圧縮して持ち、取り直さない |
 
 ### 4.3 段 2 の軽い LLM
 
@@ -213,6 +215,13 @@ llm-eval
 | `funnel_s3` | 段 3 で強気だった銘柄を、0019 の `long_only` の決まりで買う |
 
 段ごとの差（`funnel_s2` − `funnel_s1`、`funnel_s3` − `funnel_s2`）を、その段の上乗せとして週次まとめに出す。
+
+**段 1 の採点の決め方（PR1）**
+- 点数は毎日保存するが、採点するのは週の最後の営業日の回だけにする。毎日の回をすべて採点すると、21 営業日先が約 20 回分重なり、同じ情報を数えることになる
+- 毎週の回でも 21 営業日先は約 4 回分重なるので、平均の信頼区間は Newey–West（ラグ 4）で出す。過去の検証は毎月末の回なので、ラグ 1
+- IC は点数と TOPIX 比の超過リターンの順位相関（Spearman）。上位・下位 10% の差、上位 100（業種ごとに 15 まで）の超過、因子ごとの IC も出す
+- 終値は 0018 と同じく、前後 11 日の中央値から 40% 以上離れた値を除く。yfinance がレート制限などで空で返した銘柄は、間をあけて 1 度だけ取り直す
+- エージェントの内部 API は `GET /internal/screens?since_id=…&limit=…`（1 回に約 1000 銘柄あるので、既定は 1 回ずつ）
 
 ### 4.5 詳細レポートの評価を早める
 
@@ -265,7 +274,8 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 追加・変更 | 内容 |
 |---|---|
 | `stock-analysis-agent/app/agents/screening/universe.py`（新規） | JPX の一覧の取り込み、売買代金での絞り込み |
-| `stock-analysis-agent/app/agents/screening/factors.py`（新規） | 段 1 の因子と点数。外部に触れない純粋な関数（llm-eval の過去の検証でも同じものを使う） |
+| `stock-factors/`（新規、共有のパッケージ） | 段 1 の因子と点数・ユニバースの選び方。外部に触れない純粋な関数（エージェントと llm-eval の過去の検証で同じものを使う）。yfinance でまとめて取る `fetch` だけは外部に触れる |
+| `stock-analysis-agent/app/agents/screening/stage1.py`（新規） | 段 1 の毎日の点数とユニバースの作成 |
 | `stock-analysis-agent/app/agents/screening/fundamentals.py`（新規） | EDINET の書類から数字を取り、提出日付きで保存 |
 | `stock-analysis-agent/app/agents/screening/llm_screen.py`（新規） | 段 2 の軽い LLM |
 | `stock-analysis-agent/app/agents/screener.py` | 「スクリーニング」を `screen_scores` から返すように置き換える |
@@ -278,7 +288,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | `llm-gateway/eval/llm_eval/screening.py`（新規） | 段ごとの採点 |
 | `llm-gateway/eval/llm_eval/backtest.py`（新規） | 段 1 の過去の検証（CLI `llm-eval backtest-screen`） |
 
-段 1 の因子の計算は、エージェントと llm-eval の両方で同じコードを使う必要がある。共有のパッケージ（`packages/stock-factors/`）に切り出す。
+段 1 の因子の計算は、エージェントと llm-eval の両方で同じコードを使う必要がある。共有のパッケージ `stock-factors/` に切り出す（`edinet-client/` と同じく、リポジトリの直下に置いて path dep で使う）。llm-eval のイメージには、追加の build context で渡す。
 
 ### 4.8 Test Plan
 
@@ -299,7 +309,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 
 ### 4.9 Migration / Rollback
 
-- **Migration**: エージェントは Alembic `0007_screening`（テーブルの追加と、`reports` への列の追加。どちらも NULL を許すので既存の行はそのまま）。llm-eval は新しいテーブルだけ
+- **Migration**: エージェントは Alembic `0006_screening`（PR1。テーブルの追加）と `0007`（PR2。`reports` への列の追加。NULL を許すので既存の行はそのまま）。llm-eval は新しいテーブルだけ
 - **Rollback**: 設定で切れば、「スクリーニング」は今の方式に戻る
 - **既存ユーザー影響**: 「スクリーニング」の中身が変わる（50 銘柄 → 約 1000 銘柄、返るのが速くなる）
 
@@ -347,7 +357,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 - J-Quants を使うなら月額の契約が増える
 
 #### キャパシティ
-- 価格: 1000 銘柄 × 10 年 × 245 日 ≈ 250 万行（数百 MB）
+- 価格: 過去の検証は、今の上場銘柄すべて（約 3,700 銘柄）× 約 11 年。1 銘柄 1 行に圧縮して持ち、llm-eval の DB で約 60MB。初回の取得は数分（100 銘柄ずつ）
 - EDINET の取り直し: 1000 社 × 10 年 × 4 書類 ≈ 4 万件。毎晩少しずつ進める
 
 ---
@@ -384,6 +394,8 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 |---|---|---|
 | 2026-11-29 | Draft | 初稿 |
 | 2026-11-29 | Draft | 詳細レポートの評価を早める方法（§4.5）を足した |
+| 2026-11-29 | Approved | #298 merged |
+| 2026-11-29 | PR1 | 段 1（値動きの因子）、共有のパッケージ `stock-factors/`、毎日の点数、`GET /internal/screens`、llm-eval の採点と過去の検証。過去 10 年（2016-11〜2026-09 の 119 か月、生き残りの偏りあり）で IC 0.040（95% 区間 0.021〜0.060）、IC が正の月 69%。ただし上位 10% と下位 10% の差は月 +0.25%（区間に 0 を含む）、上位 100 の TOPIX 比は月 −0.20% で、順位の相関は低い変動率の因子（IC 0.081）が主に作っている。#300 |
 
 ### 実装の順番
 
