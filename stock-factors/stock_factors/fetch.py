@@ -1,4 +1,4 @@
-"""yfinance から多数の銘柄の日足 (調整後の終値と出来高) をまとめて取る。
+"""yfinance から多数の銘柄の日足 (調整後の終値と出来高。始値も選べる) をまとめて取る。
 
 ここだけは外部に触れる。yfinance は使う側 (stock-analysis-agent・llm-eval) が依存に持つので、
 このパッケージでは extras (``stock-factors[fetch]``) にとどめ、関数の中で import する。
@@ -43,22 +43,26 @@ def download_bars(
     start: date,
     end: date,
     *,
+    fields: Sequence[str] = ("Close", "Volume"),
     batch_size: int = BATCH_SIZE,
     pause: float = PAUSE_SEC,
     retries: int = RETRIES,
     download: Downloader | None = None,
     sleep: Callable[[float], None] = time.sleep,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """``start``〜``end`` (両端を含む) の調整後の終値と出来高。index は日付 (昇順)、列は銘柄。
+) -> tuple[pd.DataFrame, ...]:
+    """``start``〜``end`` (両端を含む) の調整後の値を ``fields`` の順に返す (既定は終値と出来高)。
+    index は日付 (昇順)、列は銘柄。列は ``"Close"`` (なければ最初の項目) にそろえる。
 
     取れなかった銘柄は列がない (または全て NaN)。
     """
     download = download or _yf_download
-    closes: list[pd.DataFrame] = []
-    volumes: list[pd.DataFrame] = []
+    fields = tuple(fields)
+    key = "Close" if "Close" in fields else fields[0]
+    parts: list[tuple[pd.DataFrame, ...]] = []
     tickers = list(dict.fromkeys(tickers))
+    empty = tuple(pd.DataFrame() for _ in fields)
 
-    def fetch(batch: list[str]) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    def fetch(batch: list[str]) -> tuple[pd.DataFrame, ...] | None:
         """取れた分を返す。例外が続いて諦めたら None。"""
         for attempt in range(retries + 1):
             try:
@@ -82,10 +86,11 @@ def download_bars(
                 sleep(pause * 5 * (attempt + 1))
                 continue
             if raw is None or raw.empty:
-                return pd.DataFrame(), pd.DataFrame()
-            return _field(raw, "Close", batch), _field(raw, "Volume", batch)
+                return empty
+            return tuple(_field(raw, name, batch) for name in fields)
         return None
 
+    k = fields.index(key)
     for i in range(0, len(tickers), batch_size):
         batch = tickers[i : i + batch_size]
         got_batch = fetch(batch)
@@ -93,30 +98,29 @@ def download_bars(
             if i + batch_size < len(tickers):
                 sleep(pause)
             continue
-        close, volume = got_batch
+        frames = list(got_batch)
         # yfinance はレート制限や一時的な失敗でも例外を出さず、その銘柄を空で返す。
         # 間をあけて 1 度だけ取り直す (上場廃止などで取れない銘柄は、取り直しても空のまま)
-        missing = [t for t in batch if t not in close.columns or close[t].isna().all()]
+        main = frames[k]
+        missing = [t for t in batch if t not in main.columns or main[t].isna().all()]
         if missing:
             sleep(pause * 5)
-            c2, v2 = fetch(missing) or (pd.DataFrame(), pd.DataFrame())
-            got = [t for t in missing if t in c2.columns and c2[t].notna().any()]
+            again = fetch(missing) or empty
+            got = [t for t in missing if t in again[k].columns and again[k][t].notna().any()]
             if got:
-                close = pd.concat([close.drop(columns=got, errors="ignore"), c2[got]], axis=1)
-                volume = pd.concat(
-                    [volume.drop(columns=got, errors="ignore"), v2.reindex(columns=got)], axis=1
-                )
-        if not close.empty:
-            closes.append(close)
-            volumes.append(volume)
+                frames = [
+                    pd.concat([f.drop(columns=got, errors="ignore"), a.reindex(columns=got)], axis=1)
+                    for f, a in zip(frames, again, strict=True)
+                ]
+        if not frames[k].empty:
+            parts.append(tuple(frames))
         if i + batch_size < len(tickers):
             sleep(pause)
-    if not closes:
-        return pd.DataFrame(), pd.DataFrame()
-    close = pd.concat(closes, axis=1).sort_index()
-    volume = pd.concat(volumes, axis=1).sort_index()
-    for frame in (close, volume):
+    if not parts:
+        return empty
+    out = [pd.concat([p[j] for p in parts], axis=1).sort_index() for j in range(len(fields))]
+    for frame in out:
         frame.index = pd.to_datetime(frame.index).tz_localize(None).normalize()
-    close = close.loc[:, ~close.columns.duplicated()]
-    volume = volume.loc[:, ~volume.columns.duplicated()]
-    return close, volume.reindex(columns=close.columns)
+    out = [f.loc[:, ~f.columns.duplicated()] for f in out]
+    columns = out[k].columns
+    return tuple(f.reindex(columns=columns) for f in out)

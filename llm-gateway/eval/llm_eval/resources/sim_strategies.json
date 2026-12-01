@@ -1,0 +1,37 @@
+{
+  "_comment": "仮想売買の戦略 (PROPOSAL-0019 §4.2)。中身を変えたら version を上げる。登録した日より前の分析は数えない",
+  "strategies": [
+    {
+      "name": "long_only",
+      "version": 1,
+      "kind": "long_only",
+      "weights": {"high": 1.0, "medium": 0.6, "low": 0.3},
+      "scopes": ["panel", "user"],
+      "description": "強気だけ買う。確信度で重みを付け、残りの資金は 1306.T で持つ"
+    },
+    {
+      "name": "long_short",
+      "version": 1,
+      "kind": "long_short",
+      "weights": {"high": 1.0, "medium": 0.6, "low": 0.3},
+      "scopes": ["panel", "user"],
+      "description": "強気を買い弱気を売る。銘柄ごとに β × 1306.T でヘッジする (紙の上だけ)"
+    },
+    {
+      "name": "equal",
+      "version": 1,
+      "kind": "equal",
+      "weights": {},
+      "scopes": ["panel"],
+      "description": "基準。判断を無視し、組の銘柄を等しい重みで買う"
+    },
+    {
+      "name": "topix",
+      "version": 1,
+      "kind": "topix",
+      "weights": {},
+      "scopes": ["panel", "user"],
+      "description": "基準。元本をすべて 1306.T で持つ"
+    }
+  ]
+}

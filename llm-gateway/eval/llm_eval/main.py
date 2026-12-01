@@ -11,6 +11,7 @@
     llm-eval screen        # 絞り込みの点数 (PROPOSAL-0020) を 1 回だけ取り込み、期日の来た週の回を採点する
     llm-eval screen-summary  # 絞り込みの段 1 の週ごとの IC などのまとめ
     llm-eval backtest-screen # 段 1 の過去の検証 (--years 10 --universe 1000。日足は DB に保存して取り直さない)
+    llm-eval sim           # 仮想売買 (PROPOSAL-0019) を最初から計算し直す (--since で登録前からの参考の計算。保存しない)
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ from llm_eval import (
 from llm_eval.config import Settings
 from llm_eval.db import make_engine, outcomes, report_snapshots
 from llm_eval.prices import YFinanceData
+from llm_eval.sim import run as sim_run
+from llm_eval.sim.config import SimSettings
 
 log = logging.getLogger("llm_eval")
 
@@ -184,6 +187,14 @@ def run_screen(settings: Settings, engine: Engine) -> dict:
             client.close()
 
 
+def run_sim(settings: Settings, engine: Engine) -> dict:
+    """仮想売買 (PROPOSAL-0019)。EVAL_SIM_ENABLED のときだけ、採点の後に流す。"""
+    sim = SimSettings.from_env()
+    if not sim.enabled:
+        return {}
+    return sim_run.run(engine, sim)
+
+
 def summary(engine: Engine) -> dict:
     with engine.connect() as conn:
         rows = [
@@ -225,6 +236,7 @@ def serve(settings: Settings, engine: Engine) -> None:
             _safely("score", run_score, settings, engine)
             _safely("daily", run_daily, settings, engine)
             _safely("screen", run_screen, settings, engine)
+            _safely("sim", run_sim, settings, engine)
             ingest.set_state(engine, LAST_SCORE_KEY, today)
         if (
             local.weekday() == settings.weekly_weekday
@@ -250,12 +262,14 @@ def main(argv: list[str] | None = None) -> None:
         choices=[
             "serve", "ingest", "score", "daily", "weekly", "news-causes", "calibrate-k", "summary",
             "screen", "screen-summary", "backtest-screen",
+            "sim",
         ],
     )
     parser.add_argument("--date", type=date.fromisoformat, help="weekly: 期間の終わりの日 (JST)")
     parser.add_argument("--years", type=int, default=10, help="backtest-screen: 検証する年数")
     parser.add_argument("--universe", type=int, default=1000, help="backtest-screen: ユニバースの銘柄数")
     parser.add_argument("--out", help="backtest-screen: 結果の JSON を書くファイル")
+    parser.add_argument("--since", type=date.fromisoformat, help="sim: この日からの参考の計算 (保存しない)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -290,6 +304,9 @@ def main(argv: list[str] | None = None) -> None:
             with open(args.out, "w", encoding="utf-8") as f:
                 f.write(text)
         print(backtest.dumps({k: v for k, v in result.items() if k != "monthly"}))
+    elif args.command == "sim":
+        result = sim_run.run(engine, SimSettings.from_env(), since=args.since)
+        print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
 
 
 if __name__ == "__main__":

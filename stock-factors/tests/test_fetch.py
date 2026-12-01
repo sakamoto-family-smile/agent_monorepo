@@ -64,3 +64,23 @@ def test_refetches_tickers_that_came_back_empty_once():
     assert calls == [["A", "B"], ["B"]]
     assert close.notna().all().all() and set(close.columns) == {"A", "B"}
     assert list(volume.columns) == list(close.columns)
+
+
+def test_fields_selects_open_and_close():
+    def download(tickers, start, end, **kwargs):
+        idx = pd.DatetimeIndex(["2026-11-26", "2026-11-27"])
+        cols = pd.MultiIndex.from_product([["Open", "Close", "Volume"], tickers])
+        df = pd.DataFrame(2.0, index=idx, columns=cols)
+        df.loc[:, ("Open", slice(None))] = 1.0
+        return df
+
+    opened, close = download_bars(
+        ["A", "B"],
+        date(2026, 11, 26),
+        date(2026, 11, 27),
+        fields=("Open", "Close"),
+        download=download,
+        sleep=lambda s: None,
+    )
+    assert (opened == 1.0).all().all() and (close == 2.0).all().all()
+    assert list(opened.columns) == ["A", "B"] and list(close.columns) == ["A", "B"]
