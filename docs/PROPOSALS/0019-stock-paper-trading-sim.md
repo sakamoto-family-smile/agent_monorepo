@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Status** | Draft |
+| **Status** | Implementing |
 | **Author** | @sakamoto-family-smile |
 | **Created** | 2026-11-29 |
-| **Updated** | 2026-11-29 |
+| **Updated** | 2026-12-02 |
 | **Target** | llm-gateway（llm-eval）+ stock-analysis-agent |
-| **Related PRs** | (none yet) |
+| **Related PRs** | #297, #302 |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
@@ -363,13 +363,14 @@ PROPOSAL-0020（多段の絞り込み）を入れたら、段ごとの上位を�
 |---|---|---|
 | 2026-11-29 | Draft | 初稿 |
 | 2026-11-29 | Draft | 段ごとの戦略（0020 の多段の絞り込み）を足した |
+| 2026-12-02 | Implementing | PR1。設計からの変更: ① 戦略の定義は YAML ではなく `llm_eval/resources/sim_strategies.json`（依存を増やさない）。② `random` との比較とブロック・ブートストラップは純粋な関数で軽いので PR1 に入れた（`band_exit` は PR2 のまま）。③ `random` の p 値は、費用と株数の丸めを除いた線形の近似（重み × 枠 × 超過リターン）で、実際の損益も同じ近似で比べる。④ 組の資金は元本の 1/4 の定額（損益を次の組に回さない）。⑤ `scope` は `panel` / `user` だけ。`panel:it` などの群と利用者ごとの集計は、llm-eval の `report_snapshots` に群・利用者が無いので後の PR。⑥ 米国株の分析は PR1 では数えない。⑦ 始値は stock-factors の `download_bars` に `fields` を足して取る |
 
 ### 実装の順番
 
 | 順 | 内容 | 完了の確認 |
 |---|---|---|
-| PR1 計算の土台 | `bars`、エンジン、戦略（`long_only` / `long_short` / 基準）、指標、CLI `llm-eval sim` | 合成データで手計算と一致する。利用者の分析で損益が出る |
-| PR2 見える化 | `band_exit`、`random` との比較、ブロック・ブートストラップ、週次まとめの欄、ダッシュボード（0018 PR5 と一緒に） | 週次まとめに仮想運用の欄が届く |
+| PR1 計算の土台 | `bars`、エンジン、戦略（`long_only` / `long_short` / 基準）、指標（`random` との比較・ブロック・ブートストラップを含む）、CLI `llm-eval sim` | 合成データで手計算と一致する。利用者の分析で損益が出る |
+| PR2 見える化 | `band_exit`、週次まとめの欄、ダッシュボード（0018 PR5 と一緒に） | 週次まとめに仮想運用の欄が届く |
 | PR3 フィードバック 段階 1・2 | `PUT /internal/track-record`、レポートへの文の付加、確信度の較正 | レポートの末尾に過去の成績が付く |
 | PR4 フィードバック 段階 3・4 | プロンプトへの投入（設定で切り替え）、改善案の月次まとめ | 新旧比較で採否を決められる |
 
