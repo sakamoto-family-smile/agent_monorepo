@@ -24,9 +24,15 @@ MISMATCH_TOLERANCE = 0.01
 # 免責文は言い回しが多少変わってもよい。要点の 2 語がそろっていれば足りる
 _DISCLAIMER_KEYS = ("投資助言", "自己責任")
 _NUMBER = r"([0-9][0-9,]*(?:\.[0-9]+)?)"
-# 「P10: 1,234.5」「P10 は 1234 円」など。P と数値の間は 12 文字まで
-_BAND_RE = {p: re.compile(rf"P{p}(?![0-9])[^0-9\n]{{0,12}}{_NUMBER}") for p in (10, 25, 50, 75, 90)}
-_BASE_RE = re.compile(rf"(?:起点価格|現在値)[^0-9\n]{{0,12}}{_NUMBER}")
+# 「P10: 1,234.5」「P10 は 1234 円」など。P と数値の間は 12 文字まで。
+# 間に別の帯の名前 (「P10 と P90 …」の P90) があれば読まない。P90 の 90 を P10 の値と取り違えるため
+_GAP = r"(?:(?!P[0-9])[^0-9\n]){0,12}"
+# 名前の直後の括弧の注記 (「P10（下位10%）: 3,300」) は読み飛ばす。中の 10 を値と取り違えるため
+_NOTE = r"(?:\s*[（(][^）)\n]{0,12}[）)])?"
+_BAND_RE = {p: re.compile(rf"P{p}(?![0-9]){_NOTE}{_GAP}{_NUMBER}") for p in (10, 25, 50, 75, 90)}
+_BASE_RE = re.compile(rf"(?:起点価格|現在値){_GAP}{_NUMBER}")
+# 「P10 と P90 はそれぞれ …」「P10・P50・P90 は …」のように帯の名前を並べた所。どの値がどの帯か読めないので見ない
+_BAND_LIST_RE = re.compile(r"P[0-9]{2}(?:\s*(?:と|・|、|,|/|及び|および)\s*P[0-9]{2})+")
 
 
 def parse_created_at(value: Any) -> datetime | None:
@@ -69,11 +75,14 @@ def _differs(found: float, stored: float) -> bool:
 def number_mismatches(text: str, bands: dict[str, float] | None, base_close: float | None) -> list[dict]:
     """本文に書かれた予測帯・起点価格のうち、保存した値と食い違うもの。本文になければ判定しない。"""
     out: list[dict] = []
+    listed = [m.span() for m in _BAND_LIST_RE.finditer(text)]
     for p, pattern in _BAND_RE.items():
         stored = (bands or {}).get(str(p))
         if stored is None:
             continue
         for m in pattern.finditer(text):
+            if any(start <= m.start() < end for start, end in listed):
+                continue
             found = _to_float(m.group(1))
             if found is not None and _differs(found, float(stored)):
                 out.append({"item": f"P{p}", "text": found, "stored": float(stored)})

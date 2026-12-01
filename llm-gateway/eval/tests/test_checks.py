@@ -69,6 +69,26 @@ def test_number_mismatch_beyond_one_percent():
     assert checks.number_mismatches("起点価格: 3700", None, 3577.0)[0]["item"] == "base_close"
 
 
+def test_number_mismatch_ignores_band_labels_as_values():
+    bands = {"10": 1200.0, "50": 1350.0, "90": 1500.0}
+    # 「P10 と P90」の P90 の 90 を P10 の値と読まない
+    assert checks.number_mismatches("P10 と P90 はそれぞれ 1,200 円と 1,500 円", bands, None) == []
+    assert checks.number_mismatches("P10・P50・P90 は 1,200・1,350・1,500 円", bands, None) == []
+    # 本当の食い違いは引き続き拾う
+    found = checks.number_mismatches("P10 と P90 の幅は広い。P10: 1,000 円", bands, None)
+    assert found == [{"item": "P10", "text": 1000.0, "stored": 1200.0}]
+
+
+def test_number_mismatch_skips_parenthesized_note_after_label():
+    bands = {"10": 3300.0}
+    # 名前の直後の括弧内の数字 (全角・半角) は値と読まない
+    assert checks.number_mismatches("P10（下位10%）: 3,300", bands, None) == []
+    assert checks.number_mismatches("P10 (下位10%): 3,300", bands, None) == []
+    found = checks.number_mismatches("P10（下位10%）: 3,000", bands, None)
+    assert found == [{"item": "P10", "text": 3000.0, "stored": 3300.0}]
+    assert checks.number_mismatches("P10 (下位10%): 3,000", bands, None)[0]["text"] == 3000.0
+
+
 def test_parse_created_at_assumes_utc():
     assert checks.parse_created_at("2026-11-27 08:30:00") == datetime(2026, 11, 27, 8, 30, tzinfo=UTC)
     assert checks.parse_created_at("bad") is None
