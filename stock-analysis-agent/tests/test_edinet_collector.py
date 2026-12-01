@@ -215,6 +215,48 @@ class TestCollectionFlow:
         assert dates == sorted(dates)
 
     @pytest.mark.asyncio
+    async def test_as_of_uses_only_filings_submitted_by_then(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """過去の日付の分析 (PROPOSAL-0020 §4.5.1) は、基準日までに提出された書類だけを使う。"""
+        _stub_settings(monkeypatch, edinet_quarterly_lookback=2, edinet_search_window_days=10)
+        from agents import edinet_collector
+
+        as_of = date(2026, 3, 1)
+        docs = [
+            _make_metadata(doc_id="ANNUAL1", edinet_code="E12345",
+                           doc_type=DocumentType.ANNUAL_REPORT, submit_date=date(2026, 5, 10)),
+            _make_metadata(doc_id="Q3", edinet_code="E12345",
+                           doc_type=DocumentType.QUARTERLY_REPORT, submit_date=date(2026, 2, 14)),
+            _make_metadata(doc_id="Q4", edinet_code="E12345",
+                           doc_type=DocumentType.QUARTERLY_REPORT, submit_date=date(2025, 11, 14)),
+        ]
+        seen_dates: list[date] = []
+
+        class _FakeClient:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            async def __aenter__(self) -> "_FakeClient":
+                return self
+
+            async def __aexit__(self, *exc: Any) -> None:
+                return None
+
+            async def list_documents(self, target_date: date) -> list[DocumentMetadata]:
+                seen_dates.append(target_date)
+                return docs if target_date == as_of else []
+
+            async def download(self, doc_id: str, *, content_type: str = "pdf") -> DocumentBody:
+                return _make_body(doc_id)
+
+        monkeypatch.setattr(edinet_collector, "EdinetClient", _FakeClient)
+        results = await edinet_collector.collect_filings("285A.T", as_of=as_of)
+        assert [r.metadata.document_id for r in results] == ["Q4", "Q3"]
+        # 書類一覧も基準日からさかのぼって探す
+        assert max(seen_dates) == as_of
+
+    @pytest.mark.asyncio
     async def test_download_failure_skipped(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

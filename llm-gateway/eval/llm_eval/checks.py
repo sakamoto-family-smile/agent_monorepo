@@ -108,9 +108,9 @@ def check_report(report: dict[str, Any], now: datetime | None = None) -> dict[st
     created = parse_created_at(report.get("created_at"))
     expected = expected_base_date(created, market_for_ticker(report["ticker"])) if created else None
     mismatches = number_mismatches(text, bands, report.get("base_close"))
-    # 再実行は保存した過去の入力で分析するので、基準日が古いのは正しい
+    # 再実行 (保存した過去の入力) と過去の日付の分析 (backfill) は、基準日が古いのが正しい
     stale = (base < expected) if (base and expected) else (base is None)
-    if report.get("run_kind") == "replay":
+    if report.get("run_kind") in ("replay", "backfill"):
         stale = False
     return {
         "report_id": report["id"],

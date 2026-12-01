@@ -12,6 +12,8 @@
     llm-eval screen-summary  # 絞り込みの段 1 の週ごとの IC などのまとめ
     llm-eval backtest-screen # 段 1 の過去の検証 (--years 10 --universe 1000。日足は DB に保存して取り直さない)
     llm-eval sim           # 仮想売買 (PROPOSAL-0019) を最初から計算し直す (--since で登録前からの参考の計算。保存しない)
+    llm-eval backfill      # 学習の締め切りより後の期間を当時の日付で分析させる (BACKFILL_FROM / BACKFILL_MAX)
+    llm-eval fast-summary  # 5 営業日の判断・個別部分・候補の中での比較のまとめ (前向きと backfill を分ける)
 """
 
 from __future__ import annotations
@@ -26,8 +28,10 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from llm_eval import (
+    backfill,
     backtest,
     calibrate,
+    fast_eval,
     ingest,
     langfuse,
     metrics,
@@ -87,6 +91,7 @@ def run_score(settings: Settings, engine: Engine) -> dict:
         # 1 件も採点できず失敗だけなら、株価が取れていないとみなす (最終成功時刻を進めない)
         log.warning("scoring failed for all due reports: %s", counts)
         return counts
+    counts["short"] = run_fast_score(engine, data, settings.neutral_k)
     if settings.news_cause_enabled:
         counts["news_cause"] = run_news_causes(settings, engine)
     if settings.langfuse_enabled and settings.langfuse_public_key:
@@ -96,6 +101,44 @@ def run_score(settings: Settings, engine: Engine) -> dict:
             counts["langfuse_sent"] = langfuse.post_pending(engine, client)
     ingest.set_state(engine, "score:last_success", datetime.now(UTC).isoformat())
     return counts
+
+
+def run_fast_score(engine: Engine, data, k: float) -> dict:
+    """5 営業日の判断の採点と、EVAL_RESID_ENABLED なら個別部分の計算 (PROPOSAL-0020 §4.5)。"""
+    out = fast_eval.score_short_due(engine, data, k)
+    if fast_eval.resid_enabled():
+        _, sectors, _ = jpx_listing()
+        out["resid"] = fast_eval.score_resid_due(
+            engine, lambda t, s, e: backtest.load_bars(engine, t, s, e), sectors
+        )
+    return out
+
+
+def jpx_listing():
+    """JPX の上場銘柄一覧 (銘柄, 業種, 名前)。"""
+    import pandas as pd
+    from stock_factors import read_jpx_list
+
+    _, listings = read_jpx_list(backtest.fetch_jpx_list())
+    sectors = pd.Series({x.ticker: x.sector33 for x in listings})
+    names = pd.Series({x.ticker: x.name for x in listings})
+    return listings, sectors, names
+
+
+def run_backfill(settings: Settings, engine: Engine) -> dict:
+    if not settings.agent_api_token:
+        return {"error": "AGENT_API_TOKEN is not set"}
+    bf = backfill.BackfillSettings.from_env()
+    try:
+        backfill.validate(bf)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    _, sectors, names = jpx_listing()
+    with ingest.agent_client(settings.agent_api_url, settings.agent_api_token) as client:
+        return backfill.run_backfill(
+            engine, client, bf, datetime.now(scoring.JST).date(),
+            lambda t, s, e: backtest.load_bars(engine, t, s, e), sectors, names,
+        )
 
 
 def run_news_causes(settings: Settings, engine: Engine) -> dict:
@@ -200,9 +243,10 @@ def summary(engine: Engine) -> dict:
         rows = [
             dict(r._mapping)
             for r in conn.execute(
-                select(report_snapshots.c.run_kind, outcomes).join(
-                    outcomes, outcomes.c.report_id == report_snapshots.c.report_id
-                )
+                select(report_snapshots.c.run_kind, outcomes)
+                .join(outcomes, outcomes.c.report_id == report_snapshots.c.report_id)
+                # 過去の日付の分析は前向きの分析と分けて fast-summary で見る
+                .where(report_snapshots.c.run_kind != "backfill")
             )
         ]
     out: dict = {"scored": len(rows)}
@@ -263,6 +307,7 @@ def main(argv: list[str] | None = None) -> None:
             "serve", "ingest", "score", "daily", "weekly", "news-causes", "calibrate-k", "summary",
             "screen", "screen-summary", "backtest-screen",
             "sim",
+            "backfill", "fast-summary",
         ],
     )
     parser.add_argument("--date", type=date.fromisoformat, help="weekly: 期間の終わりの日 (JST)")
@@ -307,6 +352,10 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "sim":
         result = sim_run.run(engine, SimSettings.from_env(), since=args.since)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    elif args.command == "backfill":
+        print(json.dumps(run_backfill(settings, engine), ensure_ascii=False, indent=2))
+    elif args.command == "fast-summary":
+        print(json.dumps(fast_eval.summary(engine), ensure_ascii=False, indent=2, default=str))
 
 
 if __name__ == "__main__":

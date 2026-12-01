@@ -3,6 +3,7 @@
 - パネル (毎週 PANEL_TIME): `panel.json` の全銘柄を 1 件ずつ分析する。LINE には送らない (run_kind=panel)。
   再実行の対象の銘柄は、今の四半期の入力をまだ保存していなければ、この分析の入力を保存する
 - 再実行 (毎週 REPLAY_TIME): 保存した入力のまま分析し直す (run_kind=replay)
+- 過去の日付の分析 (llm-eval が 1 件ずつ頼む): 基準日の時点で分析する (run_kind=backfill、PROPOSAL-0020 §4.5.1)
 
 利用者の分析を待たせすぎないよう、1 件ずつ同時実行の枠を取って順に流す。パネルと再実行は重ならない。
 途中で失敗した銘柄だけを、定期処理の再試行のときに分析し直す (済んだ銘柄は週ごとにファイルに残す)。
@@ -177,3 +178,22 @@ async def run_replay(
     if failed:
         raise RuntimeError(f"再実行: {len(failed)} 銘柄の分析に失敗しました ({', '.join(failed)})")
     return summary
+
+
+async def run_backfill_one(ticker: str, as_of: date, company_name: str | None = None, *, runner: Runner | None = None) -> int | None:
+    """1 銘柄を基準日 ``as_of`` の時点で分析し、レポートの ID を返す (失敗なら None)。
+
+    パネル・再実行と重ならないように同じロックを取り、パネル用の gateway のキーで流す。
+    """
+    from agents.orchestrator import AnalysisContext
+
+    s = config.settings
+    runner = runner or _default_runner()
+    context = AnalysisContext(
+        run_kind="backfill",
+        company_name=company_name,
+        gateway_key=s.panel_llm_gateway_key or None,
+        as_of=as_of,
+    )
+    async with _lock:
+        return await _run_one(runner, AnalysisRequest(query=ticker), context)

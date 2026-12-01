@@ -277,6 +277,26 @@ class TestListByEdinetCode:
         assert len(rows) == 2
 
     @pytest.mark.asyncio
+    async def test_submitted_by(self, db_path: Path) -> None:
+        """過去の日付の分析 (PROPOSAL-0020) は、基準日までに提出された書類だけを引く。"""
+        from services.edinet_index_repo import EdinetIndexRepo
+
+        repo = EdinetIndexRepo(db_path=str(db_path))
+        await repo.upsert_many(
+            [
+                _meta(
+                    doc_id=f"Q{i}",
+                    edinet_code="E12345",
+                    doc_type=DocumentType.QUARTERLY_REPORT,
+                    submit=date(2026, m, 14),
+                )
+                for i, m in enumerate([2, 11, 8], start=1)
+            ]
+        )
+        rows = await repo.list_by_edinet_code("E12345", submitted_by=date(2026, 8, 14))
+        assert [r.document_id for r in rows] == ["Q3", "Q1"]
+
+    @pytest.mark.asyncio
     async def test_to_metadata_roundtrip(self, db_path: Path) -> None:
         from services.edinet_index_repo import EdinetIndexRepo
 

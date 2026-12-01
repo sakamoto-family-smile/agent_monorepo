@@ -14,7 +14,7 @@ from claude_agent_sdk import query, ClaudeAgentOptions
 from analytics_platform.observability.hashing import sha256_prefixed
 from models.stock import AnalysisRequest, AnalysisReport, FundamentalData, OHLCVData, SentimentData
 from agents.ticker_resolver import resolve_ticker
-from agents.data_collection import fetch_ohlcv, fetch_fundamentals
+from agents.data_collection import fetch_ohlcv, fetch_ohlcv_as_of, fetch_fundamentals
 from agents.technical_analysis import compute_indicators
 from agents.chart_generator import generate_chart
 from agents.forecast import MonteCarloForecaster, ForecastResult
@@ -22,7 +22,13 @@ from agents.market_calendar import market_for_ticker
 from agents.edinet_collector import EdinetFilingResult, collect_filings
 from agents import llm_options
 from agents import panel as panel_mod
-from agents.verdict import parse_verdict, verdict_definition, verdict_instruction
+from agents.verdict import (
+    parse_short_verdict,
+    parse_verdict,
+    short_verdict_instruction,
+    verdict_definition,
+    verdict_instruction,
+)
 from instrumentation import get_analytics_logger, get_content_router, get_tracer
 from services.database import ReportEvaluation, save_report
 from config import settings
@@ -72,10 +78,13 @@ _SYSTEM_PROMPT = (
 )
 
 
-def _prompt_version(ticker: str, *, replay: bool = False) -> str:
+def _prompt_version(
+    ticker: str, *, replay: bool = False, as_of: bool = False, short_verdict: bool = False
+) -> str:
     """プロンプト一式 (システムプロンプトと指示の雛形) のハッシュ。データを差し替えても変わらない。
 
-    判断の比較相手が市場で変わるので、市場ごとに版が分かれる。再実行 (保存したニュースを使う) も別の版になる。
+    判断の比較相手が市場で変わるので、市場ごとに版が分かれる。再実行 (保存したニュースを使う)、
+    過去の日付の分析 (検索なし)、5 営業日の判断を足した形も、それぞれ別の版になる。基準日そのものでは変わらない。
     """
     template = _build_analysis_prompt(
         ticker=ticker,
@@ -86,6 +95,8 @@ def _prompt_version(ticker: str, *, replay: bool = False) -> str:
         edinet_section="{edinet}",
         forecast_summary="{forecast}",
         news_section="{news}" if replay else "",
+        as_of="{as_of}" if as_of else None,
+        short_verdict=short_verdict,
     ).replace(ticker, "{ticker}")
     return hashlib.sha256((_SYSTEM_PROMPT + "\n" + template).encode()).hexdigest()[:12]
 
@@ -99,8 +110,14 @@ def _build_analysis_prompt(
     edinet_section: str = "",
     forecast_summary: str = "",
     news_section: str = "",
+    as_of: date | str | None = None,
+    short_verdict: bool = False,
 ) -> str:
-    """``news_section`` を渡すと再実行の形にする。検索の代わりに、保存したニュースの検索結果を使わせる。"""
+    """``news_section`` を渡すと再実行の形にする。検索の代わりに、保存したニュースの検索結果を使わせる。
+
+    ``as_of`` を渡すと過去の日付の分析の形にする (PROPOSAL-0020 §4.5.1)。基準日の時点で分析させ、検索は使わせない。
+    ``short_verdict`` なら、最後の行の前に 5 営業日の判断も書かせる (§4.5 A1)。
+    """
     name = company_name or ticker
     forecast_block = (
         f"\n\n## 価格予測（モンテカルロ統計シミュレーション）\n{forecast_summary}"
@@ -119,10 +136,26 @@ def _build_analysis_prompt(
     )
     edinet_block = f"\n\n## EDINET 法定開示\n{edinet_section}" if edinet_section else ""
     news_block = f"\n\n## ニュース（保存した検索結果）\n{news_section}" if news_section else ""
-    sentiment_instr = (
-        "上記「ニュース（保存した検索結果）」だけを使って市場センチメントを分析してください（検索は使えません）"
-        if news_section
-        else f'Brave Searchを使って最新ニュースを検索し、市場センチメントを分析してください（キーワード: "{name} 株価 ニュース"）'
+    if as_of is not None:
+        sentiment_instr = (
+            "ニュースの検索は使えません。上記の価格・出来高の動きと開示書類から、基準日の時点の市場センチメントを推し量ってください"
+        )
+    elif news_section:
+        sentiment_instr = "上記「ニュース（保存した検索結果）」だけを使って市場センチメントを分析してください（検索は使えません）"
+    else:
+        sentiment_instr = (
+            f'Brave Searchを使って最新ニュースを検索し、市場センチメントを分析してください（キーワード: "{name} 株価 ニュース"）'
+        )
+    as_of_block = (
+        f"\n\n## 基準日\nこの分析の基準日は {as_of} です。データは基準日までのものだけを載せています。"
+        "基準日より後の出来事・株価・決算は知らないものとして、基準日の時点で分析してください。"
+        if as_of is not None
+        else ""
+    )
+    verdict_lines = (
+        f"{short_verdict_instruction(ticker)}\n{verdict_instruction(ticker)}"
+        if short_verdict
+        else verdict_instruction(ticker)
     )
     edinet_instr = (
         "\n6. **EDINET 法定開示の活用**: 上記の有価証券報告書 / 四半期報告書を活用してください。 "
@@ -132,7 +165,7 @@ def _build_analysis_prompt(
         if edinet_section
         else ""
     )
-    return f"""あなたは株式アナリストです。以下のデータを元に、{name}（{ticker}）の詳細な投資分析レポートを日本語で作成してください。
+    return f"""あなたは株式アナリストです。以下のデータを元に、{name}（{ticker}）の詳細な投資分析レポートを日本語で作成してください。{as_of_block}
 
 ## 価格データ（直近）
 {ohlcv_summary}
@@ -151,7 +184,7 @@ def _build_analysis_prompt(
 5. **リスク要因**: 主要なダウンサイドリスクを列挙してください{edinet_instr}{forecast_instr}
 
 レポートは投資家が意思決定に使えるよう、具体的かつ客観的に記述してください。
-{verdict_instruction(ticker)}"""
+{verdict_lines}"""
 
 
 def _format_ohlcv_summary(ohlcv) -> str:
@@ -374,6 +407,8 @@ class AnalysisContext:
     - ``capture_snapshot``: この分析の入力を、再実行用に保存する
     - ``replay``: 保存した入力のまま分析し直す (株価・EDINET は取り直さず、検索も使わせない)
     - ``gateway_key``: 予算を分けた gateway のキー (空なら LLM_GATEWAY_KEY)
+    - ``as_of``: 過去の日付の分析の基準日 (PROPOSAL-0020 §4.5.1)。株価・EDINET を基準日で区切り、
+      今の指標 (yfinance の PER など) と検索は使わない。入力は保存しない
     """
 
     run_kind: str = "user"
@@ -382,6 +417,7 @@ class AnalysisContext:
     gateway_key: str | None = None
     capture_snapshot: bool = False
     replay: panel_mod.Snapshot | None = None
+    as_of: date | None = None
 
 
 NEWS_TOOL_PREFIX = "mcp__brave-search"
@@ -548,6 +584,7 @@ def _build_evaluation(
     """採点用に、分析時点の判断と予測帯と版を取り出す (PROPOSAL-0014 / 0018)。"""
     ctx = context or AnalysisContext()
     verdict = parse_verdict(report_text)
+    short = parse_short_verdict(report_text) if settings.short_verdict_enabled else None
     has_forecast = forecast is not None and bool(forecast.bands) and bool(forecast.dates)
     return ReportEvaluation(
         trace_id=trace_id,
@@ -561,12 +598,24 @@ def _build_evaluation(
         forecast_bands=(
             {p: float(path[-1]) for p, path in forecast.bands.items()} if has_forecast else None
         ),
-        prompt_version=_prompt_version(ticker, replay=bool(ctx.replay)) if ticker else None,
+        prompt_version=(
+            _prompt_version(
+                ticker,
+                replay=bool(ctx.replay),
+                as_of=ctx.as_of is not None,
+                short_verdict=settings.short_verdict_enabled,
+            )
+            if ticker
+            else None
+        ),
         code_version=settings.code_version,
         input_status=input_status,
         run_kind=ctx.run_kind,
         panel_version=ctx.panel_version,
         input_snapshot_uri=snapshot_uri,
+        stance_5d=short.stance if short else None,
+        confidence_5d=short.confidence if short else None,
+        as_of=ctx.as_of.isoformat() if ctx.as_of else None,
     )
 
 
@@ -652,6 +701,7 @@ async def _run_analysis_inner(
 ) -> AsyncIterator[dict]:
     """run_analysis の本体 (旧実装そのまま + 計装ポイント)。"""
     snap = context.replay
+    as_of = context.as_of if snap is None else None
     # Step 1: Resolve ticker (再実行は保存した銘柄のまま)
     if snap is not None:
         resolve_result = _ResolvedFromSnapshot(snap.ticker, snap.company_name)
@@ -690,6 +740,10 @@ async def _run_analysis_inner(
     if snap is not None:
         ohlcv = [OHLCVData(**row) for row in snap.ohlcv]
         fundamentals = FundamentalData(**snap.fundamentals) if snap.fundamentals else None
+    elif as_of is not None:
+        # yfinance の指標 (PER など) は今の値で、基準日の時点のものが取れないので使わない
+        ohlcv = await fetch_ohlcv_as_of(ticker, request.period, as_of)
+        fundamentals = None
     else:
         ohlcv, fundamentals = await asyncio.gather(
             fetch_ohlcv(ticker, request.period),
@@ -720,7 +774,11 @@ async def _run_analysis_inner(
     # Step 6: LLM analysis via Claude Agent SDK
     workspace_dir = os.path.join(settings.data_dir, "workspace")
     os.makedirs(workspace_dir, exist_ok=True)
-    if snap is None:
+    if as_of is not None:
+        # 過去の日付の分析は検索を使わせない (後の日付の記事が混ざるため)。MCP 設定がない作業場所で動かす
+        workspace_dir = os.path.join(settings.data_dir, "workspace_asof")
+        os.makedirs(workspace_dir, exist_ok=True)
+    elif snap is None:
         _write_mcp_config(workspace_dir, settings.mcp_proxy_url)
     else:
         # 再実行は検索を使わせない。Brave Search の MCP 設定がない作業場所で動かす
@@ -736,7 +794,7 @@ async def _run_analysis_inner(
         edinet_section, edinet_ok = snap.edinet_section, snap.edinet_ok
     else:
         try:
-            filings = await collect_filings(ticker)
+            filings = await (collect_filings(ticker, as_of=as_of) if as_of is not None else collect_filings(ticker))
         except Exception:  # noqa: BLE001 — EDINET 経路の失敗で全体を落とさない
             logger.exception("EDINET collection failed (continuing without EDINET data)")
             filings = []
@@ -754,11 +812,13 @@ async def _run_analysis_inner(
         edinet_section=edinet_section,
         forecast_summary=_format_forecast_summary(forecast),
         news_section=panel_mod.format_news_section(snap.news) if snap is not None else "",
+        as_of=as_of,
+        short_verdict=settings.short_verdict_enabled,
     )
 
     allowed_tools = ["Read", "Glob", "Grep"]
     disallowed_tools = list(llm_options.DISALLOWED_TOOLS)
-    if snap is None:
+    if snap is None and as_of is None:
         allowed_tools.append(f"{NEWS_TOOL_PREFIX}__*")
     else:
         disallowed_tools.append(NEWS_TOOL_PREFIX)
@@ -885,7 +945,7 @@ async def _run_analysis_inner(
         run_stats=run_stats,
     )
     snapshot_uri = snap.uri if snap is not None else None
-    if context.capture_snapshot and snap is None:
+    if context.capture_snapshot and snap is None and as_of is None:
         snapshot_uri = _capture_snapshot(
             ticker=ticker,
             company_name=company_name,

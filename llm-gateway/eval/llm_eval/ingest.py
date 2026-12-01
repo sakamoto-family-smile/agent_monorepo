@@ -20,6 +20,8 @@ from sqlalchemy.engine import Engine
 from llm_eval.calendar import add_business_days, market_for_ticker
 from llm_eval.checks import check_report, parse_created_at
 from llm_eval.db import drift_checks, report_checks, report_snapshots, state
+from llm_eval.fast_db import report_extras
+from llm_eval.fast_eval import extras_row
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +121,10 @@ def ingest(engine: Engine, client: httpx.Client) -> int:
             rows = [snapshot_row(r) for r in new]
             if rows:
                 conn.execute(insert(report_snapshots), rows)
+                # 5 営業日の判断と過去の日付の分析の基準日 (PROPOSAL-0020 §4.5)
+                extras = [e for e in (extras_row(r) for r in new) if e]
+                if extras:
+                    conn.execute(insert(report_extras), extras)
                 checks = [check_report(r) for r in new]
                 for c in checks:
                     c["detail"] = json.dumps(c["detail"], ensure_ascii=False)
@@ -141,10 +147,12 @@ def record_version_change(engine: Engine, report: dict[str, Any]) -> bool:
     """市場ごとに、前のレポートからモデル・プロンプトの版が変わったら記録する。変わったら True。
 
     code_version はデプロイのたびに変わるので記録だけにして、変化としては数えない。
-    再実行は保存したニュースを使う別のプロンプトなので、通常の分析とは分けて追う (交互に来ても変化としない)。
+    再実行 (保存したニュースを使う) と過去の日付の分析 (検索なし) は別のプロンプトなので、
+    通常の分析とは分けて追う (交互に来ても変化としない)。
     """
     market = market_for_ticker(report["ticker"])
-    key = f"versions:{market}" + (":replay" if report.get("run_kind") == "replay" else "")
+    kind = report.get("run_kind")
+    key = f"versions:{market}" + (f":{kind}" if kind in ("replay", "backfill") else "")
     current = {f: report.get(f) for f in VERSION_FIELDS}
     previous_raw = get_state(engine, key)
     set_state(engine, key, json.dumps(current))

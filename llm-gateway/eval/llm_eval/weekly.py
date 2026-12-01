@@ -95,7 +95,10 @@ def load_snapshots(engine: Engine, start: date, end: date) -> list[dict[str, Any
 
 
 def load_scored(engine: Engine, start: date, end: date) -> list[dict[str, Any]]:
-    """終了日が start より後、end 以前の採点済みのレポート (外乱のタグつき)。"""
+    """終了日が start より後、end 以前の採点済みのレポート (外乱のタグつき)。
+
+    過去の日付の分析 (backfill) は、前向きの分析と分けて `llm-eval fast-summary` で見るので入れない。
+    """
     with engine.connect() as conn:
         rows = conn.execute(
             select(
@@ -105,7 +108,13 @@ def load_scored(engine: Engine, start: date, end: date) -> list[dict[str, Any]]:
             )
             .join(outcomes, outcomes.c.report_id == report_snapshots.c.report_id)
             .join(disturbances, disturbances.c.report_id == report_snapshots.c.report_id, isouter=True)
-            .where(and_(report_snapshots.c.end_date > start, report_snapshots.c.end_date <= end))
+            .where(
+                and_(
+                    report_snapshots.c.end_date > start,
+                    report_snapshots.c.end_date <= end,
+                    report_snapshots.c.run_kind != "backfill",
+                )
+            )
         ).all()
     return [dict(r._mapping) for r in rows]
 

@@ -165,7 +165,7 @@ annotations = Table(
 
 
 def make_engine(url: str) -> Engine:
-    from llm_eval import screen_db  # noqa: F401 - 多段の絞り込みの表 (PROPOSAL-0020) も metadata に載せる
+    from llm_eval import fast_db, screen_db  # noqa: F401 - 多段の絞り込みと評価を早める表 (PROPOSAL-0020) も載せる
 
     engine = create_engine(url, future=True)
     metadata.create_all(engine)
