@@ -156,8 +156,12 @@ class EdinetIndexRepo:
         *,
         document_types: list[str] | None = None,
         limit: int | None = None,
+        submitted_by: date | None = None,
     ) -> list[EdinetDocumentRow]:
-        """指定 EDINET コードの提出日 降順の書類 (is_available のみ)。"""
+        """指定 EDINET コードの提出日 降順の書類 (is_available のみ)。
+
+        ``submitted_by`` を渡すと、その日までに提出された書類だけ (過去の日付の分析、PROPOSAL-0020)。
+        """
         stmt = (
             select(EdinetDocument)
             .where(
@@ -169,6 +173,8 @@ class EdinetIndexRepo:
         )
         if document_types:
             stmt = stmt.where(EdinetDocument.document_type.in_(document_types))
+        if submitted_by is not None:
+            stmt = stmt.where(EdinetDocument.submit_date <= submitted_by.isoformat())
         if limit is not None:
             stmt = stmt.limit(limit)
         async with self._sm() as session:

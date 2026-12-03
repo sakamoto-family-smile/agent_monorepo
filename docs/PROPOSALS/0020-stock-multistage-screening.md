@@ -5,9 +5,9 @@
 | **Status** | Implementing |
 | **Author** | @sakamoto-family-smile |
 | **Created** | 2026-11-29 |
-| **Updated** | 2026-11-29 |
+| **Updated** | 2026-12-02 |
 | **Target** | stock-analysis-agent + llm-gateway（llm-eval） |
-| **Related PRs** | #298, #300 |
+| **Related PRs** | #298, #300, #303 |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
@@ -256,6 +256,9 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
   - EDINET の書類は、提出日が基準日以前のものだけを使う。
   - ニュースの検索は使わない。検索の結果には後の日付の記事が混ざり、日付で確実に区切れないため。
 - **締め切りを確かめる**: 一括で分析する前に、締め切りの後に起きた出来事（期間中の決算の数字、相場の大きな動き）をモデルに尋ねる。答えられた期間は使わない。
+  - PR2 の実装: 月ごとに、TOPIX 連動 ETF と大型 4 銘柄のその月の騰落率と、日本の株式市場の大きな出来事を尋ねる。2 銘柄以上の騰落率を ±1.5% ポイント以内で言い当てたか、出来事を挙げた月は使わない。
+  - 試した結果: モデルは騰落率の数字は締め切りの前の月でも答えない（null）が、締め切りの前の月（2025 年 8 月）では出来事を正しく挙げ、2026 年 8〜10 月は何も挙げなかった。出来事の有無が主な手がかりになる。
+- **入力の補足（PR2）**: yfinance の指標（PER・PBR など）は今の値しか取れないので、過去の日付の分析では使わない。株価は今の時点の調整後の値（後の分割・配当で調整される）。
 - **記録**: `run_kind = backfill`。基準日とモデルを記録し、前向きの分析とは分けて集計する。
 - **限界**: ニュースを使わない版の評価になる。モデルを替えると、締め切りが変わるので数え直しになる。
 - **費用**: 数百件の詳細レポートを一度に作る。gateway のパネル用のキーに専用の予算を付け、夜間に数日に分けて流す。定額プランの利用枠に収まるかを、少ない件数で先に確かめる。
@@ -309,7 +312,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 
 ### 4.9 Migration / Rollback
 
-- **Migration**: エージェントは Alembic `0006_screening`（PR1。テーブルの追加）と `0007`（PR2。`reports` への列の追加。NULL を許すので既存の行はそのまま）。llm-eval は新しいテーブルだけ
+- **Migration**: エージェントは Alembic `0006_screening`（PR1。テーブルの追加）と `0007_report_short_verdict`（PR2。`reports` への列の追加。NULL を許すので既存の行はそのまま）。llm-eval は新しいテーブルだけ（PR2 は `report_extras`・`outcomes_short`・`outcomes_resid`・`backfill_jobs`・`backfill_probes`）
 - **Rollback**: 設定で切れば、「スクリーニング」は今の方式に戻る
 - **既存ユーザー影響**: 「スクリーニング」の中身が変わる（50 銘柄 → 約 1000 銘柄、返るのが速くなる）
 
@@ -321,7 +324,10 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | `SCREEN_STAGE2_ENABLED` / `SCREEN_STAGE2_MAX` | `false` / `120` | 段 2 と、週の上限件数 |
 | `SCREEN_STAGE3_ENABLED` / `SCREEN_STAGE3_TOP` / `SCREEN_STAGE3_CONTROLS` | `false` / `10` / `5` | 段 3 |
 | `SHORT_VERDICT_ENABLED` | `false` | レポートに 5 営業日の判断も書かせる（プロンプトの版が変わる） |
-| `BACKFILL_FROM` / `BACKFILL_MAX` | 空 / `0` | 学習の締め切りより後の期間の分析の開始日と件数の上限。CLI から流す |
+| `BACKFILL_FROM` / `BACKFILL_MAX` | 空 / `0` | 学習の締め切りより後の期間の分析の開始日と件数の上限。CLI（`llm-eval backfill`）から流す。llm-eval の設定 |
+| `BACKFILL_MODEL_CUTOFF` | `2026-06-30` | 分析に使うモデルの学習の締め切り。`BACKFILL_FROM` は、その翌月を余裕に取った次の月の 1 日以降（2026-08-01）にする。llm-eval の設定 |
+| `BACKFILL_ENABLED` / `BACKFILL_MIN_AS_OF` | `false` / `2026-08-01` | エージェントの `POST /internal/backfill`・`POST /internal/cutoff-probe` を出すか、と受け付ける最も古い基準日 |
+| `EVAL_RESID_ENABLED` | `false` | 個別部分（B1）を毎日の採点で計算する。約 3,700 銘柄の日足（過去の検証と同じ保存）を使う。llm-eval の設定 |
 | `SCREENER_SOURCE` | `live` | `scores` にすると「スクリーニング」が保存した点数を返す |
 | `WEEKLY_PICKS_USER_IDS` | 空 | 「今週の注目銘柄」を送る相手 |
 | `WATCHLIST_ALERT_ENABLED` | `false` | マイリストの見張り |
@@ -396,6 +402,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 2026-11-29 | Draft | 詳細レポートの評価を早める方法（§4.5）を足した |
 | 2026-11-29 | Approved | #298 merged |
 | 2026-11-29 | PR1 | 段 1（値動きの因子）、共有のパッケージ `stock-factors/`、毎日の点数、`GET /internal/screens`、llm-eval の採点と過去の検証。過去 10 年（2016-11〜2026-09 の 119 か月、生き残りの偏りあり）で IC 0.040（95% 区間 0.021〜0.060）、IC が正の月 69%。ただし上位 10% と下位 10% の差は月 +0.25%（区間に 0 を含む）、上位 100 の TOPIX 比は月 −0.20% で、順位の相関は低い変動率の因子（IC 0.081）が主に作っている。#300 |
+| 2026-12-02 | PR2 | 5 営業日の判断（A1、`SHORT_VERDICT_ENABLED`）、5 営業日の採点（`outcomes_short`）、個別部分（B1、`outcomes_resid`。業種と段 1 の値動きの因子を、その基準日の約 1000 銘柄の横断面の回帰で除く。割安さ・規模は PR3 の決算の因子で足す）、候補の中での比較（B2、`llm-eval fast-summary`）、`as_of` の分析と `llm-eval backfill`（D。計画・締め切りの確認・分析を 1 つのコマンドで、`BACKFILL_MAX` 件まで）。Alembic は `0007_report_short_verdict`。前向きの分析と backfill は、週次まとめ・`summary` でも分ける。実データで 1 件（8750.T、基準日 2026-08-07）を流し、取り込み・21 日・5 日・個別部分の採点まで通した |
 
 ### 実装の順番
 

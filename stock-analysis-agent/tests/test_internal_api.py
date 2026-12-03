@@ -50,6 +50,8 @@ async def _seed(db) -> list[int]:
         prompt_version="abcdef123456",
         code_version="1234567",
         input_status={"base_date": "2026-11-20", "tool_calls": {"x": 1}},
+        stance_5d="bearish",
+        confidence_5d="low",
     )
     ids = [await db.save_report("7203.T", "トヨタ", {"report_text": f"本文{i}"}, evaluation=ev) for i in range(3)]
     return ids
@@ -68,6 +70,7 @@ async def test_lists_reports_after_cursor_with_parsed_fields(db, monkeypatch):
     assert r["forecast_bands"] == {"10": 3000.0, "90": 3600.0}
     assert r["input_status"] == {"base_date": "2026-11-20", "tool_calls": {"x": 1}}
     assert (r["run_kind"], r["prompt_version"], r["code_version"]) == ("user", "abcdef123456", "1234567")
+    assert (r["stance_5d"], r["confidence_5d"], r["as_of"]) == ("bearish", "low", None)
 
     rest = client.get("/internal/reports", params={"since_id": first["next_since_id"]}, headers=headers).json()
     assert [r["id"] for r in rest["reports"]] == ids[2:]

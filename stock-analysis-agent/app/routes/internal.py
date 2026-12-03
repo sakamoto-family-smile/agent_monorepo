@@ -1,5 +1,6 @@
 """評価サービス (llm-eval) 向けの内部 API (PROPOSAL-0018 / 0020)。レポート・絞り込みの点数の読み取り、
-管理者への LINE 通知、予測帯を外れた分析の要因のニュースでの調べ。
+管理者への LINE 通知、予測帯を外れた分析の要因のニュースでの調べ、
+学習の締め切りより後の期間の、過去の日付での分析と締め切りの確認 (PROPOSAL-0020 §4.5.1)。
 
 `INTERNAL_API_TOKEN` を設定したときだけ main で組み込む。llm-eval は gateway の内部ネットワークから
 `Authorization: Bearer <token>` を付けて呼ぶ。ローカルの Tailscale Funnel が外に出すのは `/api/line/` だけなので、
@@ -10,7 +11,8 @@ from __future__ import annotations
 
 import hmac
 import logging
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -37,6 +39,31 @@ def _require_token(authorization: str | None = Header(default=None)) -> None:
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token")
+
+
+_TICKER_PATTERN = r"^[0-9A-Za-z.\-^=]+$"
+JST = ZoneInfo("Asia/Tokyo")
+
+
+class BackfillRequest(BaseModel):
+    ticker: str = Field(min_length=1, max_length=20, pattern=_TICKER_PATTERN)
+    as_of: date
+    company_name: str | None = Field(default=None, max_length=100)
+
+
+class ProbeItem(BaseModel):
+    ticker: str = Field(min_length=1, max_length=20, pattern=_TICKER_PATTERN)
+    name: str = Field(min_length=1, max_length=100)
+
+
+class ProbeRequest(BaseModel):
+    month: str = Field(pattern=r"^\d{4}-\d{2}$")
+    items: list[ProbeItem] = Field(max_length=10)
+
+
+def _require_backfill() -> None:
+    if not config.settings.backfill_enabled:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
 
 
 class NewsCauseRequest(BaseModel):
@@ -105,6 +132,41 @@ async def news_cause(req: NewsCauseRequest):
         answer = await explain_miss(
             req.ticker, req.company_name or req.ticker, req.start, req.end, req.excess_return
         )
+    except TimeoutError:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="timeout") from None
+    return answer.as_dict()
+
+
+@router.post("/backfill", dependencies=[Depends(_require_token), Depends(_require_backfill)])
+async def backfill(req: BackfillRequest):
+    """1 銘柄を基準日の時点で分析する (run_kind=backfill)。分析が終わるまで返らない (数分)。
+
+    BACKFILL_MIN_AS_OF (学習の締め切り + 余裕) より前と、今日以降の基準日は断る。
+    """
+    from services.panel_runner import run_backfill_one
+
+    today = datetime.now(JST).date()
+    if req.as_of < date.fromisoformat(config.settings.backfill_min_as_of) or req.as_of >= today:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"as_of must be in [{config.settings.backfill_min_as_of}, {today})",
+        )
+    try:
+        report_id = await run_backfill_one(req.ticker, req.as_of, req.company_name)
+    except TimeoutError:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="timeout") from None
+    if report_id is None:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="analysis failed")
+    return {"report_id": report_id}
+
+
+@router.post("/cutoff-probe", dependencies=[Depends(_require_token), Depends(_require_backfill)])
+async def cutoff_probe(req: ProbeRequest):
+    """分析と同じモデルに、その月の騰落率と出来事を知っているかを尋ねる。突き合わせは llm-eval が行う。"""
+    from agents import cutoff_probe as probe
+
+    try:
+        answer = await probe.ask(req.month, [(i.ticker, i.name) for i in req.items])
     except TimeoutError:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="timeout") from None
     return answer.as_dict()

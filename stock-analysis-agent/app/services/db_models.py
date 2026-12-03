@@ -74,12 +74,18 @@ class Report(Base):
     # ── 評価のメタ情報 (PROPOSAL-0018)。0005 より前のレポートは run_kind=user、他は空 ──
     run_kind: Mapped[str] = mapped_column(
         String, nullable=False, server_default=text("'user'"), index=True
-    )  # user / panel / replay
+    )  # user / panel / replay / backfill
     panel_version: Mapped[str | None] = mapped_column(String, nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)  # プロンプト一式のハッシュ
     code_version: Mapped[str | None] = mapped_column(String, nullable=True)  # イメージの git SHA
     input_status: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: 基準日・データ源の成否・ツール回数
     input_snapshot_uri: Mapped[str | None] = mapped_column(String, nullable=True)  # 再実行用の入力 (パネルだけ)
+    # ── PROPOSAL-0020 §4.5。0007 より前のレポートは空 ──
+    # 5 営業日の判断 (SHORT_VERDICT_ENABLED のときだけ書かせる)
+    stance_5d: Mapped[str | None] = mapped_column(String, nullable=True)
+    confidence_5d: Mapped[str | None] = mapped_column(String, nullable=True)
+    # 過去の日付で分析したときの基準日 YYYY-MM-DD (run_kind=backfill)。前向きの分析は空
+    as_of: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class Alert(Base):

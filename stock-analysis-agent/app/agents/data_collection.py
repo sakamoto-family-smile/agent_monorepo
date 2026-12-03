@@ -1,4 +1,5 @@
 import logging
+from datetime import date, timedelta
 from typing import Optional, List, Dict, Any
 
 import yfinance as yf
@@ -41,6 +42,39 @@ async def fetch_ohlcv(ticker: str, period: str = "3mo") -> List[OHLCVData]:
     except Exception as e:
         logger.error("Failed to fetch OHLCV for %s: %s", ticker, e)
         return []
+
+
+# yfinance の period を、基準日からさかのぼる日数にする (過去の日付の分析用)
+_PERIOD_DAYS = {"1mo": 31, "3mo": 92, "6mo": 183, "1y": 366, "2y": 731, "5y": 1827}
+
+
+async def fetch_ohlcv_as_of(ticker: str, period: str, as_of: date) -> List[OHLCVData]:
+    """基準日 ``as_of`` までの OHLCV (過去の日付の分析、PROPOSAL-0020 §4.5.1)。基準日より後の行は入れない。
+
+    キャッシュは使わない (期間が回ごとに違うため)。価格は今の時点の調整後の値 (後の分割・配当で調整される)。
+    """
+    start = as_of - timedelta(days=_PERIOD_DAYS.get(period, 92))
+    try:
+        df = yf.Ticker(ticker).history(start=start.isoformat(), end=(as_of + timedelta(days=1)).isoformat())
+    except Exception as e:
+        logger.error("Failed to fetch OHLCV for %s as of %s: %s", ticker, as_of, e)
+        return []
+    if df is None or df.empty:
+        logger.warning("No OHLCV data for %s as of %s", ticker, as_of)
+        return []
+    records = []
+    for ts, row in df.iterrows():
+        if ts.date() > as_of:
+            continue
+        records.append(OHLCVData(
+            date=str(ts.date()),
+            open=round(float(row["Open"]), 4),
+            high=round(float(row["High"]), 4),
+            low=round(float(row["Low"]), 4),
+            close=round(float(row["Close"]), 4),
+            volume=int(row["Volume"]),
+        ))
+    return records
 
 
 async def fetch_fundamentals(ticker: str) -> Optional[FundamentalData]:

@@ -58,8 +58,10 @@ class EdinetFilingResult:
     financials: XbrlFinancials | None = None
 
 
-async def collect_filings(ticker: str) -> list[EdinetFilingResult]:
+async def collect_filings(ticker: str, as_of: date | None = None) -> list[EdinetFilingResult]:
     """指定 ticker の最新有価証券報告書 + 直近 N 期の四半期報告書を取得する。
+
+    ``as_of`` を渡すと、その日までに提出された書類だけを使う (過去の日付の分析、PROPOSAL-0020 §4.5.1)。
 
     設定で EDINET が無効、 もしくは資料が見つからない場合は **空 list** を返す
     (caller は EDINET なしで分析を続行できる)。
@@ -93,6 +95,7 @@ async def collect_filings(ticker: str) -> list[EdinetFilingResult]:
     selected = await _select_filings_from_db(
         edinet_code=edinet_code,
         n_quarters=settings.edinet_quarterly_lookback,
+        submitted_by=as_of,
     )
 
     cache = _build_cache()
@@ -114,7 +117,10 @@ async def collect_filings(ticker: str) -> list[EdinetFilingResult]:
                 client=client,
                 edinet_code=edinet_code,
                 window_days=settings.edinet_search_window_days,
+                until=as_of,
             )
+            if as_of is not None:
+                candidates = [d for d in candidates if d.submit_date <= as_of]
             if not candidates:
                 logger.info(
                     "no EDINET filings found in window for edinet_code=%s ticker=%s",
@@ -221,6 +227,7 @@ async def _gather_filings_for_edinet_code(
     client: EdinetClient,
     edinet_code: str,
     window_days: int,
+    until: date | None = None,
 ) -> list[DocumentMetadata]:
     """過去 window_days 日分の INDEX を fetch して指定 edinet_code の書類のみ返す。
 
@@ -231,7 +238,7 @@ async def _gather_filings_for_edinet_code(
     将来は Cloud SQL `edinet_documents` の事前 INDEX を引いて当該ロジックを
     skip する (Phase 1e)。
     """
-    today = date.today()
+    today = until or date.today()
     matches: list[DocumentMetadata] = []
     for offset in range(window_days):
         target = today - timedelta(days=offset)
@@ -306,7 +313,7 @@ async def _fetch_and_parse_xbrl(
 
 
 async def _select_filings_from_db(
-    *, edinet_code: str, n_quarters: int
+    *, edinet_code: str, n_quarters: int, submitted_by: date | None = None
 ) -> list[DocumentMetadata]:
     """DB (`edinet_documents`) から最新有報 + 直近 N 期の中間 (四半期 / 半期) を引く。
 
@@ -322,6 +329,7 @@ async def _select_filings_from_db(
             edinet_code,
             document_types=[DocumentType.ANNUAL_REPORT.value],
             limit=1,
+            submitted_by=submitted_by,
         )
         interim_rows = await repo.list_by_edinet_code(
             edinet_code,
@@ -330,6 +338,7 @@ async def _select_filings_from_db(
                 DocumentType.SEMI_ANNUAL_REPORT.value,
             ],
             limit=n_quarters,
+            submitted_by=submitted_by,
         )
     except Exception:  # noqa: BLE001 — テーブル未作成等は warn して fallback へ
         logger.warning(

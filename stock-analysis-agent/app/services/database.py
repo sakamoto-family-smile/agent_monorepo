@@ -211,6 +211,10 @@ class ReportEvaluation:
     code_version: Optional[str] = None
     input_status: Optional[Dict[str, Any]] = None
     input_snapshot_uri: Optional[str] = None
+    # PROPOSAL-0020
+    stance_5d: Optional[str] = None
+    confidence_5d: Optional[str] = None
+    as_of: Optional[str] = None
 
 
 async def save_report(
@@ -251,6 +255,9 @@ async def save_report(
                 else None
             ),
             input_snapshot_uri=ev.input_snapshot_uri,
+            stance_5d=ev.stance_5d,
+            confidence_5d=ev.confidence_5d,
+            as_of=ev.as_of,
         )
         session.add(report)
         await session.commit()
@@ -325,6 +332,9 @@ async def list_reports_for_eval(since_id: int = 0, limit: int = 100) -> List[Dic
                 "prompt_version": r.prompt_version,
                 "code_version": r.code_version,
                 "input_status": _json_or_none(r.input_status),
+                "stance_5d": r.stance_5d,
+                "confidence_5d": r.confidence_5d,
+                "as_of": r.as_of,
             }
         )
     return out

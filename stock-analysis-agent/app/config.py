@@ -231,6 +231,13 @@ class Settings:
     screen_stage1_top: int = int(os.getenv("SCREEN_STAGE1_TOP", "100"))
     # 空なら stock_factors の既定 (JPX の公開 URL)
     screen_jpx_list_url: str = os.getenv("SCREEN_JPX_LIST_URL", "")
+    # 詳細レポートの評価を早める (§4.5)。
+    # A1: レポートに 5 営業日の判断も書かせる (プロンプトの版が変わる)
+    short_verdict_enabled: bool = os.getenv("SHORT_VERDICT_ENABLED", "false").lower() == "true"
+    # D: 学習の締め切りより後の期間を当時の日付で分析する (llm-eval が POST /internal/backfill で頼む)。
+    # BACKFILL_MIN_AS_OF より前の基準日は断る (モデルの締め切り 2026-06 ごろ + 余裕 1 か月)
+    backfill_enabled: bool = os.getenv("BACKFILL_ENABLED", "false").lower() == "true"
+    backfill_min_as_of: str = os.getenv("BACKFILL_MIN_AS_OF", "2026-08-01")
 
     @property
     def health_notify_user_id_list(self) -> list[str]:

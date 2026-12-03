@@ -38,3 +38,41 @@ def test_instruction_defines_verdict_against_benchmark():
     assert "S&P500" in us and "TOPIX" not in us
     # 読み取りの形式は変えない
     assert "総合判断: 強気 / 確信度: 高" in jp
+
+
+# ---------------------------------------------------------------------------
+# 5 営業日の判断 (PROPOSAL-0020 §4.5 A1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("短期判断（5営業日）: 弱気 / 確信度: 低\n総合判断: 強気 / 確信度: 高", Verdict("bearish", "low")),
+        ("**短期判断(5営業日)：中立** ／ 確信度：中", Verdict("neutral", "medium")),
+        ("短期判断: 強気 / 確信度: 高", Verdict("bullish", "high")),
+    ],
+)
+def test_reads_short_verdict_line(text, expected):
+    from agents.verdict import parse_short_verdict
+
+    assert parse_short_verdict(text) == expected
+
+
+def test_short_and_main_verdicts_are_not_confused():
+    from agents.verdict import parse_short_verdict
+
+    text = "短期判断（5営業日）: 弱気 / 確信度: 低\n総合判断: 強気 / 確信度: 高"
+    assert parse_verdict(text) == Verdict("bullish", "high")
+    # 21 営業日の判断だけのレポートから、5 営業日の判断を読まない
+    assert parse_short_verdict("総合判断: 強気 / 確信度: 高") is None
+
+
+def test_short_instruction_comes_before_the_last_line():
+    from agents.verdict import SHORT_HORIZON_DAYS, short_verdict_instruction
+
+    jp = short_verdict_instruction("7203.T")
+    assert SHORT_HORIZON_DAYS == 5
+    assert "5 営業日" in jp and "TOPIX" in jp
+    assert "短期判断（5営業日）: 強気 / 確信度: 高" in jp
+    assert "総合判断" in jp  # 最後の行は 21 営業日の判断のまま
