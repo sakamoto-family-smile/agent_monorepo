@@ -128,3 +128,51 @@ def test_zip_without_jpcrp_csv_returns_empty() -> None:
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("XBRL_TO_CSV/jpaud-aai-cc-001.csv", "x".encode("utf-16"))
     assert not parse_financials_csv(buf.getvalue()).has_data
+
+
+def test_non_consolidated_company_reads_solo_contexts() -> None:
+    rows = [
+        ("jpdei_cor:WhetherConsolidatedFinancialStatementsArePreparedDEI", "FilingDateInstant", "false"),
+        ("jpdei_cor:TypeOfCurrentPeriodDEI", "FilingDateInstant", "FY"),
+        ("jppfs_cor:NetSales", "CurrentYearDuration_NonConsolidatedMember", "3300"),
+        ("jppfs_cor:NetSales", "Prior1YearDuration_NonConsolidatedMember", "1100"),
+        ("jppfs_cor:OperatingIncome", "CurrentYearDuration_NonConsolidatedMember", "380"),
+        ("jppfs_cor:ProfitLoss", "CurrentYearDuration_NonConsolidatedMember", "240"),
+        # 株主資本等変動計算書の内訳 (ほかの軸) は読まない
+        ("jppfs_cor:ProfitLoss", "CurrentYearDuration_NonConsolidatedMember_RetainedEarningsMember", "999"),
+        ("jppfs_cor:NetAssets", "CurrentYearInstant_NonConsolidatedMember", "590"),
+        ("jppfs_cor:NetAssets", "CurrentYearInstant_NonConsolidatedMember_CapitalStockMember", "93"),
+        ("jpcrp_cor:NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc", "FilingDateInstant", "5000"),
+        ("jpcrp_cor:TotalNumberOfSharesHeldTreasurySharesEtc", "CurrentYearInstant", "100"),
+    ]
+    got = parse_financials_csv(_zip(rows))
+    assert got.consolidated is False
+    assert (got.net_sales, got.prior_net_sales) == (3300, 1100)
+    assert (got.operating_profit, got.net_profit) == (380, 240)
+    assert got.equity == 590
+    assert (got.shares_issued, got.treasury_shares) == (5000, 100)
+
+
+def test_consolidated_company_ignores_solo_values() -> None:
+    rows = [
+        ("jpdei_cor:WhetherConsolidatedFinancialStatementsArePreparedDEI", "FilingDateInstant", "true"),
+        ("jppfs_cor:NetSales", "CurrentYearDuration_NonConsolidatedMember", "500"),
+        ("jppfs_cor:OperatingIncome", "CurrentYearDuration", "100"),
+    ]
+    got = parse_financials_csv(_zip(rows))
+    assert got.net_sales is None and got.operating_profit == 100
+
+
+def test_us_gaap_company_reads_summary_of_business_results() -> None:
+    rows = [
+        ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "US GAAP"),
+        ("jpcrp_cor:RevenuesUSGAAPSummaryOfBusinessResults", "CurrentYearDuration", "1000"),
+        ("jpcrp_cor:RevenuesUSGAAPSummaryOfBusinessResults", "Prior1YearDuration", "900"),
+        ("jpcrp_cor:OperatingIncomeLossUSGAAPSummaryOfBusinessResults", "CurrentYearDuration", "70"),
+        ("jpcrp_cor:NetIncomeLossAttributableToOwnersOfParentUSGAAPSummaryOfBusinessResults", "CurrentYearDuration", "35"),
+        ("jpcrp_cor:EquityAttributableToOwnersOfParentUSGAAPSummaryOfBusinessResults", "CurrentYearInstant", "2000"),
+        ("jpcrp_cor:TotalAssetsUSGAAPSummaryOfBusinessResults", "CurrentYearInstant", "2700"),
+    ]
+    got = parse_financials_csv(_zip(rows))
+    assert (got.net_sales, got.prior_net_sales, got.operating_profit, got.net_profit) == (1000, 900, 70, 35)
+    assert (got.equity, got.total_assets) == (2000, 2700)

@@ -3,8 +3,8 @@
 Arelle を使わずに読めるので軽い。過去の検証で数万件を読むために使う。
 
 CSV は UTF-16 のタブ区切りで、列は「要素ID・項目名・コンテキストID・相対年度・連結・個別・期間・時点・
-ユニットID・単位・値」。読むのは、コンテキストID に軸 (``_…Member``) が付いていない行だけ。
-連結の財務諸表を作る会社は連結の値、作らない会社は個別の値がそこに入る。
+ユニットID・単位・値」。連結の財務諸表を作る会社は、軸 (``_…Member``) の付いていないコンテキストの値 (連結) を、
+作らない会社は ``_NonConsolidatedMember`` の付いたコンテキストの値 (個別) を読む。ほかの軸の付いた行は読まない。
 
 期間のコンテキストは書類の種類で変わる。
 
@@ -43,24 +43,41 @@ _PRIOR = {
 }
 _INSTANT = ("CurrentYearInstant", "InterimInstant", "CurrentQuarterInstant")
 _PRIOR_YEAR = "Prior1YearDuration"
-# XBRL の読み取りと同じ候補に、「主要な経営指標等」の名前を足す (半期・四半期の前期 1 年分はここにしかない)
+# XBRL の読み取りと同じ候補に、「主要な経営指標等」の名前を足す (半期・四半期の前期 1 年分はここにしかない)。
+# 米国基準の会社は財務諸表が文章のブロックで、数字は「主要な経営指標等」(…USGAAPSummaryOfBusinessResults) にしかない
 _FLOW: dict[str, tuple[str, ...]] = {
     **_CONCEPT_CANDIDATES,
+    "net_sales": (
+        *_CONCEPT_CANDIDATES["net_sales"],
+        "RevenuesUSGAAPSummaryOfBusinessResults",
+        "NetSalesUSGAAPSummaryOfBusinessResults",
+        "OperatingRevenuesUSGAAPSummaryOfBusinessResults",
+    ),
+    "operating_profit": (*_CONCEPT_CANDIDATES["operating_profit"], "OperatingIncomeLossUSGAAPSummaryOfBusinessResults"),
     "net_profit": (
         *_CONCEPT_CANDIDATES["net_profit"],
         "ProfitLossAttributableToOwnersOfParentSummaryOfBusinessResults",
         "NetIncomeLossSummaryOfBusinessResults",
+        "NetIncomeLossAttributableToOwnersOfParentUSGAAPSummaryOfBusinessResults",
     ),
+    "total_assets": (*_CONCEPT_CANDIDATES["total_assets"], "TotalAssetsUSGAAPSummaryOfBusinessResults"),
 }
 _FILING = "FilingDateInstant"
+# 連結の財務諸表を作らない会社の財務諸表 (個別) に付く軸
+_SOLO = "_NonConsolidatedMember"
 
 # 親会社の株主に帰属する持分。なければ 純資産 − 非支配株主持分 − 新株予約権
-_EQUITY = ("EquityAttributableToOwnersOfParentIFRS", "EquityAttributableToOwnersOfParent")
+_EQUITY = (
+    "EquityAttributableToOwnersOfParentIFRS",
+    "EquityAttributableToOwnersOfParent",
+    "EquityAttributableToOwnersOfParentUSGAAPSummaryOfBusinessResults",
+)
 _EQUITY_FALLBACK = (
     "NetAssets",
     "NetAssetsSummaryOfBusinessResults",
     "EquityIFRS",
     "Equity",
+    "EquityIncludingPortionAttributableToNonControllingInterestUSGAAPSummaryOfBusinessResults",
 )
 _ISSUED = (
     "NumberOfIssuedSharesAsOfFilingDateIssuedSharesTotalNumberOfSharesEtc",
@@ -148,24 +165,35 @@ def parse_financials_csv(zip_bytes: bytes, *, document_id: str | None = None) ->
     if not rows:
         return CsvFinancials()
 
-    # (要素の名前, コンテキストID) → 値。軸の付いたコンテキストは読まない
+    # (要素の名前, コンテキストID) → 値。軸のないコンテキストと、個別の軸だけが付いたコンテキストを読む
     facts: dict[tuple[str, str], str] = {}
     for r in rows:
-        if len(r) < 9 or "Member" in r[2]:
+        if len(r) < 9:
             continue
-        facts.setdefault((r[0].split(":")[-1], r[2]), r[8])
-    contexts = {ctx for _, ctx in facts}
+        ctx = r[2]
+        if "Member" in ctx and not ctx.endswith(_SOLO):
+            continue
+        if ctx.endswith(_SOLO) and "Member" in ctx[: -len(_SOLO)]:
+            continue
+        facts.setdefault((r[0].split(":")[-1], ctx), r[8])
+    contexts = {ctx.removesuffix(_SOLO) for _, ctx in facts}
 
     def text(name: str) -> str | None:
         return facts.get((name, _FILING))
 
-    def num(names: tuple[str, ...], ctx: str | None) -> float | None:
+    consolidated = text("WhetherConsolidatedFinancialStatementsArePreparedDEI")
+    solo = consolidated is not None and consolidated.strip().lower() == "false"
+
+    def num(names: tuple[str, ...], ctx: str | None, *, statement: bool = True) -> float | None:
+        """財務諸表の値は、個別だけの会社なら個別の軸の付いたコンテキストから先に探す。"""
         if ctx is None:
             return None
-        for name in names:
-            v = facts.get((name, ctx))
-            if v is not None and (x := _number(v)) is not None:
-                return x
+        order = (f"{ctx}{_SOLO}", ctx) if (solo and statement) else (ctx,)
+        for c in order:
+            for name in names:
+                v = facts.get((name, c))
+                if v is not None and (x := _number(v)) is not None:
+                    return x
         return None
 
     current = next((c for c in _CURRENT if c in contexts), None)
@@ -184,8 +212,7 @@ def parse_financials_csv(zip_bytes: bytes, *, document_id: str | None = None) ->
             equity = net_assets - minority - rights
 
     kind = (text("TypeOfCurrentPeriodDEI") or "").strip()
-    consolidated = text("WhetherConsolidatedFinancialStatementsArePreparedDEI")
-    issued = num(_ISSUED, _FILING)
+    issued = num(_ISSUED, _FILING, statement=False)
     if issued is None:
         issued = num(_ISSUED, instant)
     return CsvFinancials(
@@ -210,5 +237,5 @@ def parse_financials_csv(zip_bytes: bytes, *, document_id: str | None = None) ->
         equity=equity,
         total_assets=flow("total_assets", instant),
         shares_issued=issued,
-        treasury_shares=num(_TREASURY, instant),
+        treasury_shares=num(_TREASURY, instant, statement=False),
     )
