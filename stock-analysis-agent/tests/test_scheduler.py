@@ -150,6 +150,7 @@ def _set(monkeypatch, **values) -> None:
         "backup_enabled": False,
         "health_check_enabled": False,
         "screen_stage1_enabled": False,
+        "screen_fundamentals_enabled": False,
         "healthcheck_ping_base": "",
     }
     for key, value in {**defaults, **values}.items():
@@ -172,6 +173,7 @@ def test_build_scheduler_returns_none_when_all_disabled(monkeypatch):
             ["edinet_index", "backup", "health"],
         ),
         ({"screen_stage1_enabled": True}, ["screen_stage1"]),
+        ({"screen_stage1_enabled": True, "screen_fundamentals_enabled": True}, ["screen_stage1", "fundamentals"]),
     ],
 )
 def test_build_scheduler_includes_only_enabled_jobs(monkeypatch, tmp_path, flags, expected):

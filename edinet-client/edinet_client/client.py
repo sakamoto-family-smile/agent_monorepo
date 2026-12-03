@@ -269,6 +269,8 @@ def _content_type_to_api_type(content_type: ContentType) -> str:
         return "1"
     if content_type == "attach_zip":
         return "3"
+    if content_type == "csv_zip":
+        return "5"
     raise ValueError(f"unknown content_type: {content_type}")
 
 
@@ -310,6 +312,7 @@ def _to_document_metadata(item: dict[str, Any]) -> DocumentMetadata | None:
         xbrl_flag=_to_flag(item.get("xbrlFlag")),
         pdf_flag=_to_flag(item.get("pdfFlag")),
         attach_doc_flag=_to_flag(item.get("attachDocFlag")),
+        csv_flag=_to_flag(item.get("csvFlag")),
     )
 
 

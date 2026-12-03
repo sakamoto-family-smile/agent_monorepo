@@ -1,7 +1,7 @@
 """詳細レポートの評価を早める (PROPOSAL-0020 §4.5): A1 の 5 営業日の採点、B1 の個別部分、B2 の候補の中での比較。"""
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import numpy as np
@@ -215,3 +215,46 @@ def test_summary_separates_forward_and_backfill(engine):
     assert out["forward"]["a1_short"]["hit_rel"]["rate"] == 1.0
     assert out["backfill"]["a1_short"]["n"] == 0
     assert json.dumps(out, default=str)
+
+
+def test_residualize_uses_value_and_size_when_given():
+    """業種と関係なく、割安な銘柄ほど上がる動きは、割安さを足すと説明できる分に入る。"""
+    close, volume, sectors = _universe(jump=0.0)
+    names = [c for c in close.columns if c != TOPIX]
+    rng = np.random.default_rng(3)
+    value = pd.Series(rng.normal(0, 1, len(names)), index=names)
+    base_i = close.index.get_loc(pd.Timestamp(BASE))
+    close.iloc[base_i + 1 :, : len(names)] *= np.exp(0.03 * value.to_numpy())
+    end = add_business_days(BASE, 21)
+    plain = fast_eval.residualize(close, volume, sectors, BASE, end, names[:5])
+    extra = pd.DataFrame({"earnings_yield": value, "book_yield": np.nan, "log_mcap": 1.0})
+    with_value = fast_eval.residualize(close, volume, sectors, BASE, end, names[:5], extra=extra)
+    assert with_value.r2 > plain.r2 + 0.1
+    # 値のない銘柄が多い列 (book_yield)・ばらつきのない列 (log_mcap) があっても計算できる
+    assert set(with_value.values) == set(names[:5])
+
+
+def test_stage1_extra_reads_the_latest_v2_run_within_a_week(engine):
+    import json
+
+    from llm_eval.screen_db import screen_runs, screen_snapshots
+
+    def run(run_id, version, base):
+        with engine.begin() as conn:
+            conn.execute(insert(screen_runs).values(
+                run_id=run_id, stage=1, version=version, base_date=base, end_date=base, week_end=True,
+                status="pending", ingested_at=datetime.now(UTC),
+            ))
+            conn.execute(insert(screen_snapshots).values(
+                run_id=run_id, ticker=TICKER, factors=json.dumps({"earnings_yield": run_id / 10, "log_mcap": 20.0}),
+            ))
+
+    assert fast_eval.stage1_extra(engine, BASE) is None
+    run(1, "s1-v1", BASE)
+    run(2, "s1-v2", BASE - timedelta(days=3))
+    run(3, "s1-v2", BASE - timedelta(days=20))
+    got = fast_eval.stage1_extra(engine, BASE)
+    assert got.loc[TICKER, "earnings_yield"] == pytest.approx(0.2)
+    assert got.loc[TICKER, "log_mcap"] == 20.0
+    assert fast_eval.stage1_extra(engine, BASE - timedelta(days=15)).loc[TICKER, "earnings_yield"] == pytest.approx(0.3)
+    assert fast_eval.stage1_extra(engine, BASE + timedelta(days=30)) is None

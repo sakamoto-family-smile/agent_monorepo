@@ -39,6 +39,14 @@ async def load_universe(version: str) -> list[dict[str, Any]]:
     ]
 
 
+async def load_latest_universe() -> list[dict[str, Any]]:
+    """いちばん新しい版のユニバース (今月の分がまだないとき用)。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        latest = await session.scalar(select(func.max(UniverseMember.version)))
+    return await load_universe(latest) if latest else []
+
+
 async def save_universe(version: str, listed_as_of: str | None, members: list[dict[str, Any]]) -> None:
     """``version`` のユニバースを置き換える。"""
     sm = get_sessionmaker()

@@ -10,7 +10,8 @@
     llm-eval summary       # 採点済みの件数と的中率 (Wilson の 95% 信頼区間つき)
     llm-eval screen        # 絞り込みの点数 (PROPOSAL-0020) を 1 回だけ取り込み、期日の来た週の回を採点する
     llm-eval screen-summary  # 絞り込みの段 1 の週ごとの IC などのまとめ
-    llm-eval backtest-screen # 段 1 の過去の検証 (--years 10 --universe 1000。日足は DB に保存して取り直さない)
+    llm-eval backtest-screen # 段 1 の過去の検証 (--years 10 --universe 1000。日足は DB に保存して取り直さない。
+                             # --version s1-v2 で決算の因子を足した版、--fundamentals-only で決算の数字のある銘柄だけ)
     llm-eval sim           # 仮想売買 (PROPOSAL-0019) を最初から計算し直す (--since で登録前からの参考の計算。保存しない)
     llm-eval backfill      # 学習の締め切りより後の期間を当時の日付で分析させる (BACKFILL_FROM / BACKFILL_MAX)
     llm-eval fast-summary  # 5 営業日の判断・個別部分・候補の中での比較のまとめ (前向きと backfill を分ける)
@@ -314,6 +315,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--years", type=int, default=10, help="backtest-screen: 検証する年数")
     parser.add_argument("--universe", type=int, default=1000, help="backtest-screen: ユニバースの銘柄数")
     parser.add_argument("--out", help="backtest-screen: 結果の JSON を書くファイル")
+    parser.add_argument("--version", default="s1-v1", help="backtest-screen: 段 1 の版 (s1-v1 / s1-v2)")
+    parser.add_argument(
+        "--fundamentals-only", action="store_true", help="backtest-screen: 決算の数字を取り込んだ銘柄だけで検証する"
+    )
     parser.add_argument("--since", type=date.fromisoformat, help="sim: この日からの参考の計算 (保存しない)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -343,7 +348,10 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "screen-summary":
         print(json.dumps(screening.summary(engine), ensure_ascii=False, indent=2, default=str))
     elif args.command == "backtest-screen":
-        result = backtest.run_backtest(engine, years=args.years, universe=args.universe)
+        result = backtest.run_backtest(
+            engine, years=args.years, universe=args.universe, version=args.version,
+            fundamentals_only=args.fundamentals_only,
+        )
         text = backtest.dumps(result)
         if args.out:
             with open(args.out, "w", encoding="utf-8") as f:

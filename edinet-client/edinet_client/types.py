@@ -72,6 +72,7 @@ class DocumentMetadata(BaseModel):
     xbrl_flag: bool = False
     pdf_flag: bool = False
     attach_doc_flag: bool = False
+    csv_flag: bool = False                        # XBRL を CSV にしたもの (type=5) があるか
 
     @property
     def is_available(self) -> bool:
@@ -85,7 +86,7 @@ class DocumentBody(BaseModel):
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     document_id: str
-    content_type: Literal["pdf", "xbrl_zip", "attach_zip"]
+    content_type: Literal["pdf", "xbrl_zip", "attach_zip", "csv_zip"]
     bytes_payload: bytes = Field(repr=False)       # 大容量なので repr では表示しない
     fetched_at: datetime
     from_cache: bool                               # cache hit から取得されたか

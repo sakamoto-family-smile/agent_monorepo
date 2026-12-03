@@ -84,7 +84,9 @@ stock-analysis-agent のレポートを 21 営業日後に実績と突き合わ�
   週の最後の営業日の回だけを 21 営業日後に採点する (点数と TOPIX 比の超過リターンの順位相関 = IC、上位 10% と下位 10% の差、上位 100 の超過)。
   集計の信頼区間は、期間の重なり (約 4 回分) を見込んだ Newey–West で出す
 - **段 1 の過去の検証 (`backtest-screen`)**: 今の JPX の一覧の全銘柄の日足を yfinance から 100 銘柄ずつ取って `screen_bars` に保存し (次からは取り直さない)、
-  毎月末に段 1 を計算して翌 21 営業日と突き合わせる。今上場している銘柄だけを使うので、成績はよく出すぎる (生き残りの偏り)
+  毎月末に段 1 を計算して翌 21 営業日と突き合わせる。今上場している銘柄だけを使うので、成績はよく出すぎる (生き残りの偏り)。
+  `--version s1-v2` は決算の因子を足した版 (PR3)。エージェントから取り込んだ決算の数字 (`fundamentals`、提出日の翌日から使う) と、
+  分割だけを調整した終値 (`screen_split_bars`、時価総額に使う) で計算する。`--fundamentals-only` で決算の数字のある銘柄だけに絞る
 - **仮想売買 ([PROPOSAL-0019](../docs/PROPOSALS/0019-stock-paper-trading-sim.md)、`EVAL_SIM_ENABLED`、既定は無効)**: 採点の後、パネル・利用者の分析の判断に従って売買したとして
   全戦略 (`long_only` / `long_short` / 基準の `equal` / `topix`、定義は `llm_eval/resources/sim_strategies.json`) を最初から計算し直し、`sim_trades` / `sim_nav` / `sim_stats` に置き換える。
   約定は分析の後の最初の東証の始値、決済は採点と同じ 21 営業日後の終値、片道 0.10%・貸株料 年 1.15%・1 株単位。
@@ -100,6 +102,7 @@ docker compose --env-file config/gateway.env --env-file config/langfuse.env run 
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval calibrate-k  # k を決め直す
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval screen-summary  # 段 1 の週ごとの IC などのまとめ
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval backtest-screen --years 10 --out /data/backtest-screen.json  # 初回は日足の取得に 10〜20 分
+docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval backtest-screen --version s1-v2 --fundamentals-only --years 5  # 決算の因子を足した版
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval sim --since 2026-09-01  # 登録前の分析も含めた参考の計算 (保存しない)
 ```
 

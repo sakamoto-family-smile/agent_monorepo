@@ -173,11 +173,12 @@ llm-eval
 | `universe_members` | (`version`, `ticker`) | 月ごとのユニバース。市場区分、33 業種、平均売買代金 |
 | `screen_runs` | `id` | 段（1 / 2）、版、基準日、実行時刻、件数 |
 | `screen_scores` | (`run_id`, `ticker`) | 点数、順位、選ばれたか、対照か、因子の値（JSON）、段 2 の理由（1〜2 行） |
-| `fundamentals` | (`ticker`, `doc_id`) | EDINET の書類から取った数字（売上・営業利益・純利益・純資産・会社予想）と **提出日** |
+| `fundamentals` | `doc_id`（`id` は通し番号） | EDINET の書類から取った数字（売上・営業利益・経常利益・純利益の当期と前年の同じ期間・前期 1 年分、自己資本、株数）と **提出日**。PR3、Alembic `0008_fundamentals` |
+| `edinet_index_days` | `day` | 書類一覧を取り終えた日（決算の数字の取り直しで、さかのぼる位置を覚える）。PR3 |
 
 `reports` には、5 営業日の判断（`stance_5d`・`confidence_5d`）と、`as_of` の分析の基準日（`as_of`）の列を足す（PR2、Alembic `0007`）。
 
-`fundamentals` は提出日をキーに持つので、ある日の点数は、その日までに提出された書類だけで計算する。
+`fundamentals` は提出日を持つので、ある日の点数は、その日の前日までに提出された書類だけで計算する（提出日の引け後に出た書類を、その日の終値に使わないため）。
 
 **llm-eval**
 
@@ -279,7 +280,9 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | `stock-analysis-agent/app/agents/screening/universe.py`（新規） | JPX の一覧の取り込み、売買代金での絞り込み |
 | `stock-factors/`（新規、共有のパッケージ） | 段 1 の因子と点数・ユニバースの選び方。外部に触れない純粋な関数（エージェントと llm-eval の過去の検証で同じものを使う）。yfinance でまとめて取る `fetch` だけは外部に触れる |
 | `stock-analysis-agent/app/agents/screening/stage1.py`（新規） | 段 1 の毎日の点数とユニバースの作成 |
-| `stock-analysis-agent/app/agents/screening/fundamentals.py`（新規） | EDINET の書類から数字を取り、提出日付きで保存 |
+| `stock-analysis-agent/app/agents/screening/fundamentals.py`（新規） | EDINET の書類から数字を取り、提出日付きで保存。書類一覧を毎晩少しずつさかのぼる（PR3。`batch/fundamentals_etl.py` で上限を変えて 1 回流せる） |
+| `edinet-client/edinet_client/csv_financials.py`（新規） | XBRL を CSV にした zip（API の type=5）から決算の数字を読む。Arelle を使わないので軽い（PR3） |
+| `stock-factors/stock_factors/fundamentals.py`（新規） | 決算の因子（割安さ・質・業績の変化）と規模。提出日での区切りと、株式分割の倍率（PR3） |
 | `stock-analysis-agent/app/agents/screening/llm_screen.py`（新規） | 段 2 の軽い LLM |
 | `stock-analysis-agent/app/agents/screener.py` | 「スクリーニング」を `screen_scores` から返すように置き換える |
 | `stock-analysis-agent/app/services/scheduler.py` | 段 1・2・3 の定期処理 |
@@ -312,7 +315,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 
 ### 4.9 Migration / Rollback
 
-- **Migration**: エージェントは Alembic `0006_screening`（PR1。テーブルの追加）と `0007_report_short_verdict`（PR2。`reports` への列の追加。NULL を許すので既存の行はそのまま）。llm-eval は新しいテーブルだけ（PR2 は `report_extras`・`outcomes_short`・`outcomes_resid`・`backfill_jobs`・`backfill_probes`）
+- **Migration**: エージェントは Alembic `0006_screening`（PR1。テーブルの追加）と `0007_report_short_verdict`（PR2。`reports` への列の追加。NULL を許すので既存の行はそのまま）、`0008_fundamentals`（PR3。テーブルの追加）。llm-eval は新しいテーブルだけ（PR2 は `report_extras`・`outcomes_short`・`outcomes_resid`・`backfill_jobs`・`backfill_probes`、PR3 は `fundamentals`・`screen_split_bars`）
 - **Rollback**: 設定で切れば、「スクリーニング」は今の方式に戻る
 - **既存ユーザー影響**: 「スクリーニング」の中身が変わる（50 銘柄 → 約 1000 銘柄、返るのが速くなる）
 
@@ -321,6 +324,8 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 設定 | 既定 | 内容 |
 |---|---|---|
 | `SCREEN_STAGE1_ENABLED` | `false` | 段 1 の毎日の計算 |
+| `SCREEN_FUNDAMENTALS_ENABLED` | `false` | 段 1 の版 2（決算の因子を足す）と、毎晩の決算の数字の取り込み（PR3）|
+| `FUNDAMENTALS_TIME` / `FUNDAMENTALS_FROM` / `FUNDAMENTALS_INDEX_DAYS` / `FUNDAMENTALS_MAX_DOCS` | `02:30` / 空 / `60` / `1500` | 決算の数字の取り込みの時刻、書類一覧をさかのぼる最初の日（空なら 550 日前まで）、1 回に取る一覧の日数と書類の数 |
 | `SCREEN_STAGE2_ENABLED` / `SCREEN_STAGE2_MAX` | `false` / `120` | 段 2 と、週の上限件数 |
 | `SCREEN_STAGE3_ENABLED` / `SCREEN_STAGE3_TOP` / `SCREEN_STAGE3_CONTROLS` | `false` / `10` / `5` | 段 3 |
 | `SHORT_VERDICT_ENABLED` | `false` | レポートに 5 営業日の判断も書かせる（プロンプトの版が変わる） |

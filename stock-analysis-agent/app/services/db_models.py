@@ -208,6 +208,39 @@ class ScreenScore(Base):
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)  # 段 2 の理由 (段 1 は NULL)
 
 
+class Fundamental(Base):
+    """EDINET の書類 (有報・半期・第 2 四半期) から取った決算の数字 (PROPOSAL-0020 PR3)。
+
+    段 1 の決算の因子は、``submit_date`` の翌日から使う。読めなかった書類も ``status`` を付けて残し、
+    次の回に取り直さない。``id`` は llm-eval が続きから読むための通し番号。
+    """
+
+    __tablename__ = "fundamentals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    doc_id: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    ticker: Mapped[str] = mapped_column(String, nullable=False)
+    doc_type: Mapped[str] = mapped_column(String, nullable=False)  # 120 / 140 / 160
+    submit_date: Mapped[str] = mapped_column(String, nullable=False)  # YYYY-MM-DD
+    period_end: Mapped[str | None] = mapped_column(String, nullable=True)
+    period_kind: Mapped[str | None] = mapped_column(String, nullable=True)  # FY / HY / Q2 ...
+    status: Mapped[str] = mapped_column(String, nullable=False)  # ok / empty / error
+    values: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: 決算の数字 (円・株)
+    created_at: Mapped[str] = mapped_column(String, server_default=_NOW)
+
+    __table_args__ = (Index("idx_fundamentals_ticker_submit", "ticker", "submit_date"),)
+
+
+class EdinetIndexDay(Base):
+    """書類一覧を取り終えた日 (決算の数字の取り直しで、さかのぼる位置を覚える)。"""
+
+    __tablename__ = "edinet_index_days"
+
+    day: Mapped[str] = mapped_column(String, primary_key=True)  # YYYY-MM-DD
+    n_docs: Mapped[int] = mapped_column(Integer, nullable=False)
+    scanned_at: Mapped[str] = mapped_column(String, server_default=_NOW)
+
+
 __all__ = [
     "Base",
     "TickerDictionary",
@@ -219,4 +252,6 @@ __all__ = [
     "UniverseMember",
     "ScreenRun",
     "ScreenScore",
+    "Fundamental",
+    "EdinetIndexDay",
 ]
