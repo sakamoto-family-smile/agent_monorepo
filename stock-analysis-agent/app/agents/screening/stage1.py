@@ -56,6 +56,8 @@ TOP_PER_SECTOR = 15
 HISTORY_DAYS = 430
 # ユニバースを作るときの売買代金の窓 (20 営業日) を暦日で取る
 UNIVERSE_DAYS = 40
+# 版 2 で、決算の数字がユニバースのこれより少ない銘柄にしかなければ警告する (取り込みの途中など)
+MIN_FUNDAMENTAL_COVERAGE = 0.8
 # 基準日とみなすには、ユニバースの半分以上の終値がそろっていること
 MIN_COVERAGE = 0.5
 
@@ -201,6 +203,10 @@ async def run_stage1(
         fundamentals = fundamental_factors(
             filings, close.reindex(columns=tickers), splits.loc[:base] if splits is not None else None, base
         )
+        covered = float(fundamentals["earnings_yield"].notna().mean()) if len(fundamentals) else 0.0
+        if covered < MIN_FUNDAMENTAL_COVERAGE:
+            # 決算の数字のない銘柄は値動きの因子だけの平均になり、点数が極端に出やすい
+            logger.warning("screen stage1 v2: 決算の数字があるのはユニバースの %.0f%% だけです", covered * 100)
     scores = build_scores(close, volume, members, config.settings.screen_stage1_top, fundamentals)
     run_id = await screening_repo.save_run(
         stage=STAGE,
