@@ -7,7 +7,7 @@
 | **Created** | 2026-11-29 |
 | **Updated** | 2026-12-02 |
 | **Target** | stock-analysis-agent + llm-gateway（llm-eval） |
-| **Related PRs** | #298, #300, #303 |
+| **Related PRs** | #298, #300, #303, #305 |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
@@ -127,6 +127,12 @@
 | 質 | ROE、営業利益率の変化 | EDINET |
 | 業績の変化 | 直近の決算での利益の伸び、会社予想の修正 | EDINET（有価証券報告書・四半期報告書） |
 
+PR3 で実装した版 2（`s1-v2`）では、次のように決めた。
+- 割安さは PER・PBR の逆数そのもの（直近 12 か月の純利益 ÷ 時価総額、自己資本 ÷ 時価総額）。質は ROE と、前年の同じ期間からの営業利益率の変化。業績の変化は営業利益の伸び率。
+- 会社予想の修正は EDINET の書類になく（決算短信にある）、版 2 には入れない。
+- 2024 年 4 月から第 1・第 3 四半期報告書がなくなったので、前後で同じ組み合わせになるよう、有価証券報告書・半期報告書・第 2 四半期報告書だけを使う。直近 12 か月の利益は、1 通の書類の「前期 1 年分 + 当期の累計 − 前年の同じ累計」で出す。
+- 時価総額は、提出日の株数 × 提出日より後の株式分割の倍率 × 分割を調整した終値。配当でも調整した終値は過去ほど低く出るので使わない。
+
 各因子を業種の中で順位にし、等しい重みで平均する。同じ業種が上位に偏りすぎないよう、上位 100 には 33 業種ごとに 15 銘柄まで、上位 10 には 3 銘柄までとする。
 
 ### 3.3 Risks and Mitigations
@@ -173,11 +179,12 @@ llm-eval
 | `universe_members` | (`version`, `ticker`) | 月ごとのユニバース。市場区分、33 業種、平均売買代金 |
 | `screen_runs` | `id` | 段（1 / 2）、版、基準日、実行時刻、件数 |
 | `screen_scores` | (`run_id`, `ticker`) | 点数、順位、選ばれたか、対照か、因子の値（JSON）、段 2 の理由（1〜2 行） |
-| `fundamentals` | (`ticker`, `doc_id`) | EDINET の書類から取った数字（売上・営業利益・純利益・純資産・会社予想）と **提出日** |
+| `fundamentals` | `doc_id`（`id` は通し番号） | EDINET の書類から取った数字（売上・営業利益・経常利益・純利益の当期と前年の同じ期間・前期 1 年分、自己資本、株数）と **提出日**。PR3、Alembic `0008_fundamentals` |
+| `edinet_index_days` | `day` | 書類一覧を取り終えた日（決算の数字の取り直しで、さかのぼる位置を覚える）。PR3 |
 
 `reports` には、5 営業日の判断（`stance_5d`・`confidence_5d`）と、`as_of` の分析の基準日（`as_of`）の列を足す（PR2、Alembic `0007`）。
 
-`fundamentals` は提出日をキーに持つので、ある日の点数は、その日までに提出された書類だけで計算する。
+`fundamentals` は提出日を持つので、ある日の点数は、その日の前日までに提出された書類だけで計算する（提出日の引け後に出た書類を、その日の終値に使わないため）。
 
 **llm-eval**
 
@@ -279,7 +286,9 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | `stock-analysis-agent/app/agents/screening/universe.py`（新規） | JPX の一覧の取り込み、売買代金での絞り込み |
 | `stock-factors/`（新規、共有のパッケージ） | 段 1 の因子と点数・ユニバースの選び方。外部に触れない純粋な関数（エージェントと llm-eval の過去の検証で同じものを使う）。yfinance でまとめて取る `fetch` だけは外部に触れる |
 | `stock-analysis-agent/app/agents/screening/stage1.py`（新規） | 段 1 の毎日の点数とユニバースの作成 |
-| `stock-analysis-agent/app/agents/screening/fundamentals.py`（新規） | EDINET の書類から数字を取り、提出日付きで保存 |
+| `stock-analysis-agent/app/agents/screening/fundamentals.py`（新規） | EDINET の書類から数字を取り、提出日付きで保存。書類一覧を毎晩少しずつさかのぼる（PR3。`batch/fundamentals_etl.py` で上限を変えて 1 回流せる） |
+| `edinet-client/edinet_client/csv_financials.py`（新規） | XBRL を CSV にした zip（API の type=5）から決算の数字を読む。Arelle を使わないので軽い（PR3） |
+| `stock-factors/stock_factors/fundamentals.py`（新規） | 決算の因子（割安さ・質・業績の変化）と規模。提出日での区切りと、株式分割の倍率（PR3） |
 | `stock-analysis-agent/app/agents/screening/llm_screen.py`（新規） | 段 2 の軽い LLM |
 | `stock-analysis-agent/app/agents/screener.py` | 「スクリーニング」を `screen_scores` から返すように置き換える |
 | `stock-analysis-agent/app/services/scheduler.py` | 段 1・2・3 の定期処理 |
@@ -312,7 +321,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 
 ### 4.9 Migration / Rollback
 
-- **Migration**: エージェントは Alembic `0006_screening`（PR1。テーブルの追加）と `0007_report_short_verdict`（PR2。`reports` への列の追加。NULL を許すので既存の行はそのまま）。llm-eval は新しいテーブルだけ（PR2 は `report_extras`・`outcomes_short`・`outcomes_resid`・`backfill_jobs`・`backfill_probes`）
+- **Migration**: エージェントは Alembic `0006_screening`（PR1。テーブルの追加）と `0007_report_short_verdict`（PR2。`reports` への列の追加。NULL を許すので既存の行はそのまま）、`0008_fundamentals`（PR3。テーブルの追加）。llm-eval は新しいテーブルだけ（PR2 は `report_extras`・`outcomes_short`・`outcomes_resid`・`backfill_jobs`・`backfill_probes`、PR3 は `fundamentals`・`screen_split_bars`）
 - **Rollback**: 設定で切れば、「スクリーニング」は今の方式に戻る
 - **既存ユーザー影響**: 「スクリーニング」の中身が変わる（50 銘柄 → 約 1000 銘柄、返るのが速くなる）
 
@@ -321,6 +330,8 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 設定 | 既定 | 内容 |
 |---|---|---|
 | `SCREEN_STAGE1_ENABLED` | `false` | 段 1 の毎日の計算 |
+| `SCREEN_FUNDAMENTALS_ENABLED` | `false` | 段 1 の版 2（決算の因子を足す）と、毎晩の決算の数字の取り込み（PR3）|
+| `FUNDAMENTALS_TIME` / `FUNDAMENTALS_FROM` / `FUNDAMENTALS_INDEX_DAYS` / `FUNDAMENTALS_MAX_DOCS` | `02:30` / 空 / `60` / `1500` | 決算の数字の取り込みの時刻、書類一覧をさかのぼる最初の日（空なら 550 日前まで）、1 回に取る一覧の日数と書類の数 |
 | `SCREEN_STAGE2_ENABLED` / `SCREEN_STAGE2_MAX` | `false` / `120` | 段 2 と、週の上限件数 |
 | `SCREEN_STAGE3_ENABLED` / `SCREEN_STAGE3_TOP` / `SCREEN_STAGE3_CONTROLS` | `false` / `10` / `5` | 段 3 |
 | `SHORT_VERDICT_ENABLED` | `false` | レポートに 5 営業日の判断も書かせる（プロンプトの版が変わる） |
@@ -403,6 +414,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 2026-11-29 | Approved | #298 merged |
 | 2026-11-29 | PR1 | 段 1（値動きの因子）、共有のパッケージ `stock-factors/`、毎日の点数、`GET /internal/screens`、llm-eval の採点と過去の検証。過去 10 年（2016-11〜2026-09 の 119 か月、生き残りの偏りあり）で IC 0.040（95% 区間 0.021〜0.060）、IC が正の月 69%。ただし上位 10% と下位 10% の差は月 +0.25%（区間に 0 を含む）、上位 100 の TOPIX 比は月 −0.20% で、順位の相関は低い変動率の因子（IC 0.081）が主に作っている。#300 |
 | 2026-12-02 | PR2 | 5 営業日の判断（A1、`SHORT_VERDICT_ENABLED`）、5 営業日の採点（`outcomes_short`）、個別部分（B1、`outcomes_resid`。業種と段 1 の値動きの因子を、その基準日の約 1000 銘柄の横断面の回帰で除く。割安さ・規模は PR3 の決算の因子で足す）、候補の中での比較（B2、`llm-eval fast-summary`）、`as_of` の分析と `llm-eval backfill`（D。計画・締め切りの確認・分析を 1 つのコマンドで、`BACKFILL_MAX` 件まで）。Alembic は `0007_report_short_verdict`。前向きの分析と backfill は、週次まとめ・`summary` でも分ける。実データで 1 件（8750.T、基準日 2026-08-07）を流し、取り込み・21 日・5 日・個別部分の採点まで通した |
+| 2026-12-03 | PR3 | 段 1 の版 2（`s1-v2`）: EDINET の決算の数字（有報・半期・第 2 四半期報告書を XBRL の CSV で読む。提出日の翌日から使う）と、割安さ（`earnings_yield`・`book_yield`）・質（`roe`・`margin_change`）・業績の変化（`profit_growth`）の因子、規模（`log_mcap`。点数には入れず、個別部分の回帰に使う）。Alembic `0008_fundamentals`、毎晩の取り込み（書類一覧を少しずつさかのぼる）、`GET /internal/fundamentals`、`backtest-screen --version s1-v2`。会社予想の修正は EDINET にないので入れていない。過去の検証は、EDINET の取得の重さから、2020-12〜2026-09 にユニバースに入った 2,486 銘柄のうち無作為の 1,000 銘柄（書類 12,533 通）で行い、版 1 も同じ銘柄で比べた（71 か月、生き残りの偏りあり）。IC は版 2 で 0.079（95% 区間 0.055〜0.102）、版 1 で 0.074。月ごとの差は +0.004（−0.007〜+0.015）で、偶然と区別できない。上位 10% の超過は月 +0.58%（版 1 は +0.21%）、上位 100 の TOPIX 比は月 +0.17%（版 1 は −0.16%。差は +0.33%、0.01〜0.65%）。因子ごとの IC は PBR の逆数 0.118・PER の逆数 0.101 と高いが、ROE・利益率の変化・利益の伸びは 0 前後で、等しい重みで薄まっている。重みは固定（学習しない）ので、ウォークフォワードの代わりに期間の前半・後半を分けて見た（前半 0.068、後半 0.089） |
 
 ### 実装の順番
 

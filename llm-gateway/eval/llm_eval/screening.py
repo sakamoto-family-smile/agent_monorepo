@@ -233,6 +233,15 @@ def summary(engine: Engine, version: str | None = None) -> dict[str, Any]:
 
 
 def run_daily(engine: Engine, client: httpx.Client | None, today: date, fetch: Fetch = download_bars) -> dict:
-    """毎日: 取り込み (トークンがあれば) と採点。"""
+    """毎日: 取り込み (トークンがあれば。点数と、版 2 の決算の数字) と採点。"""
+    from llm_eval.fundamentals import ingest_fundamentals
+
     ingested = ingest_screens(engine, client) if client is not None else 0
-    return {"ingested": ingested, **score_due(engine, today, fetch)}
+    filings = 0
+    if client is not None:
+        try:
+            filings = ingest_fundamentals(engine, client)
+        except httpx.HTTPStatusError as exc:
+            # 決算の数字の API がまだないエージェント (版 1 だけ) でも、点数の採点は続ける
+            log.warning("fundamentals ingest skipped: %s", exc)
+    return {"ingested": ingested, "fundamentals": filings, **score_due(engine, today, fetch)}

@@ -84,3 +84,40 @@ def test_fields_selects_open_and_close():
     )
     assert (opened == 1.0).all().all() and (close == 2.0).all().all()
     assert list(opened.columns) == ["A", "B"] and list(close.columns) == ["A", "B"]
+
+
+def test_split_field_asks_for_actions_and_unadjusted_close():
+    seen = {}
+
+    def download(tickers, start, end, **kwargs):
+        seen.update(kwargs)
+        idx = pd.DatetimeIndex(["2026-11-26", "2026-11-27"])
+        cols = pd.MultiIndex.from_product([["Close", "Stock Splits"], tickers])
+        df = pd.DataFrame(0.0, index=idx, columns=cols)
+        df.loc[:, ("Close", slice(None))] = 100.0
+        df.loc[pd.Timestamp("2026-11-27"), ("Stock Splits", "A")] = 2.0
+        return df
+
+    close, splits = download_bars(
+        ["A"],
+        date(2026, 11, 26),
+        date(2026, 11, 27),
+        fields=("Close", "Stock Splits"),
+        auto_adjust=False,
+        download=download,
+        sleep=lambda s: None,
+    )
+    assert seen["actions"] is True and seen["auto_adjust"] is False
+    assert splits["A"].tolist() == [0.0, 2.0]
+    assert (close["A"] == 100.0).all()
+
+
+def test_default_does_not_ask_for_actions():
+    seen = {}
+
+    def download(tickers, start, end, **kwargs):
+        seen.update(kwargs)
+        return _fake([])(tickers, start, end)
+
+    download_bars(["A"], date(2026, 11, 26), date(2026, 11, 27), download=download, sleep=lambda s: None)
+    assert seen["actions"] is False and seen["auto_adjust"] is True

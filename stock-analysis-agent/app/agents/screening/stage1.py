@@ -5,6 +5,8 @@
 - 毎日、ユニバースの約 1 年 2 か月分の日足を取り、因子と点数を計算して、上位
   ``screen_stage1_top`` 銘柄 (同じ業種は 15 銘柄まで) に印を付けて保存する。
 - 同じ基準日の回がもうあれば何もしない (再起動や再試行で二重に保存しない)。
+- ``SCREEN_FUNDAMENTALS_ENABLED`` なら版 ``s1-v2``: 値動きの因子に、EDINET の決算の数字の因子
+  (割安さ・質・業績の変化) を足す。数字は基準日の前日までに提出された書類だけを使う。
 
 計算は stock-factors の純粋な関数を使い、llm-eval の過去の検証と同じにする。
 """
@@ -23,19 +25,26 @@ import numpy as np
 import pandas as pd
 from stock_factors import (
     FACTOR_NAMES,
+    FACTOR_NAMES_V2,
+    FUNDAMENTAL_FACTORS,
+    SIZE,
     VERSION,
+    VERSION_V2,
     clean_closes,
     compute_factors,
+    compute_fundamental_factors,
+    latest_filings,
     read_jpx_list,
     score_factors,
     select_by_trading_value,
     select_top,
+    split_factor_since,
 )
 from stock_factors.fetch import Downloader, download_bars
 from stock_factors.universe import JPX_LIST_URL
 
 import config
-from services import screening_repo
+from services import fundamentals_repo, screening_repo
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +56,8 @@ TOP_PER_SECTOR = 15
 HISTORY_DAYS = 430
 # ユニバースを作るときの売買代金の窓 (20 営業日) を暦日で取る
 UNIVERSE_DAYS = 40
+# 版 2 で、決算の数字がユニバースのこれより少ない銘柄にしかなければ警告する (取り込みの途中など)
+MIN_FUNDAMENTAL_COVERAGE = 0.8
 # 基準日とみなすには、ユニバースの半分以上の終値がそろっていること
 MIN_COVERAGE = 0.5
 
@@ -99,16 +110,38 @@ def base_date_of(close: pd.DataFrame) -> pd.Timestamp | None:
     return ok.index[-1] if len(ok) else None
 
 
+def fundamental_factors(
+    filings: pd.DataFrame, close: pd.DataFrame, splits: pd.DataFrame | None, base: pd.Timestamp
+) -> pd.DataFrame:
+    """基準日の決算の因子と規模。終値は基準日の値 (調整後の終値の最終日 = その日の値) を使う。"""
+    latest = latest_filings(filings, base)
+    since = pd.to_datetime(latest["submit_date"]) if len(latest) else pd.Series(dtype="datetime64[ns]")
+    split = split_factor_since(splits, since) if splits is not None else None
+    price = close.ffill(limit=5).iloc[-1]
+    return compute_fundamental_factors(latest, price, split)
+
+
 def build_scores(
-    close: pd.DataFrame, volume: pd.DataFrame, members: list[dict[str, Any]], top_n: int
+    close: pd.DataFrame,
+    volume: pd.DataFrame,
+    members: list[dict[str, Any]],
+    top_n: int,
+    fundamentals: pd.DataFrame | None = None,
 ) -> list[dict[str, Any]]:
-    """因子・点数・上位の印を、ユニバースの全銘柄について作る (点数を付けられない銘柄も残す)。"""
+    """因子・点数・上位の印を、ユニバースの全銘柄について作る (点数を付けられない銘柄も残す)。
+
+    ``fundamentals`` (``fundamental_factors`` の結果) を渡すと版 2 の因子で点数を付ける。
+    """
     tickers = [m["ticker"] for m in members]
     sectors = pd.Series({m["ticker"]: m.get("sector33") or "不明" for m in members})
     close = clean_closes(close.reindex(columns=tickers))
     volume = volume.reindex(index=close.index, columns=tickers)
     factors = compute_factors(close, volume)
-    scored = score_factors(factors, sectors)
+    names: tuple[str, ...] = FACTOR_NAMES
+    if fundamentals is not None:
+        factors = pd.concat([factors, fundamentals.reindex(factors.index)[[*FUNDAMENTAL_FACTORS, SIZE]]], axis=1)
+        names = FACTOR_NAMES_V2
+    scored = score_factors(factors[list(names)], sectors)
     selected = set(select_top(scored["score"], sectors, n=top_n, per_sector=TOP_PER_SECTOR))
     out = []
     for t in tickers:
@@ -124,7 +157,8 @@ def build_scores(
                 "control": False,
                 "sector33": sectors[t],
                 "factors": {
-                    name: (None if pd.isna(raw[name]) else round(float(raw[name]), 6)) for name in FACTOR_NAMES
+                    name: (None if pd.isna(raw[name]) else round(float(raw[name]), 6))
+                    for name in (names if fundamentals is None else (*names, SIZE))
                 },
             }
         )
@@ -146,22 +180,37 @@ async def run_stage1(
             version, today, fetch_list=fetch_list or fetch_jpx_list, download=download
         )
     tickers = [m["ticker"] for m in members]
-    close, volume = await asyncio.to_thread(
-        download_bars, tickers, today - timedelta(days=HISTORY_DAYS), today, download=download
+    use_fundamentals = config.settings.screen_fundamentals_enabled
+    version_tag = VERSION_V2 if use_fundamentals else VERSION
+    fields = ("Close", "Volume", "Stock Splits") if use_fundamentals else ("Close", "Volume")
+    frames = await asyncio.to_thread(
+        download_bars, tickers, today - timedelta(days=HISTORY_DAYS), today, fields=fields, download=download
     )
+    close, volume = frames[0], frames[1]
+    splits = frames[2] if use_fundamentals else None
     if close.empty:
         raise RuntimeError("段 1 の株価を取得できませんでした")
     base = base_date_of(close.reindex(columns=tickers))
     if base is None:
         raise RuntimeError("段 1 の基準日を決められませんでした (終値がそろっていません)")
     base_date = base.date().isoformat()
-    if await screening_repo.run_exists(STAGE, VERSION, base_date):
+    if await screening_repo.run_exists(STAGE, version_tag, base_date):
         return {"skipped": True, "base_date": base_date}
     close, volume = close.loc[:base], volume.loc[:base]
-    scores = build_scores(close, volume, members, config.settings.screen_stage1_top)
+    fundamentals = None
+    if use_fundamentals:
+        filings = await fundamentals_repo.load_filings(tickers)
+        fundamentals = fundamental_factors(
+            filings, close.reindex(columns=tickers), splits.loc[:base] if splits is not None else None, base
+        )
+        covered = float(fundamentals["earnings_yield"].notna().mean()) if len(fundamentals) else 0.0
+        if covered < MIN_FUNDAMENTAL_COVERAGE:
+            # 決算の数字のない銘柄は値動きの因子だけの平均になり、点数が極端に出やすい
+            logger.warning("screen stage1 v2: 決算の数字があるのはユニバースの %.0f%% だけです", covered * 100)
+    scores = build_scores(close, volume, members, config.settings.screen_stage1_top, fundamentals)
     run_id = await screening_repo.save_run(
         stage=STAGE,
-        version=VERSION,
+        version=version_tag,
         base_date=base_date,
         universe_version=version,
         n_universe=len(members),
@@ -172,6 +221,7 @@ async def run_stage1(
         logger.warning("screen stage1: only %d of %d tickers were scored", n_scored, len(members))
     return {
         "run_id": run_id,
+        "version": version_tag,
         "base_date": base_date,
         "universe": len(members),
         "scored": n_scored,

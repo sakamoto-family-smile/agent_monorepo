@@ -9,6 +9,16 @@ from stock_factors.factors import (
     score_factors,
     select_top,
 )
+from stock_factors.fundamentals import (
+    FACTOR_NAMES_V2,
+    FUNDAMENTAL_FACTORS,
+    SIZE,
+    VERSION_V2,
+    compute_fundamental_factors,
+    latest_filings,
+    split_factor_since,
+    ttm_net_profit,
+)
 from stock_factors.universe import (
     MARKETS,
     Listing,
@@ -20,6 +30,14 @@ from stock_factors.universe import (
 
 __all__ = [
     "FACTOR_NAMES",
+    "FACTOR_NAMES_V2",
+    "FUNDAMENTAL_FACTORS",
+    "SIZE",
+    "VERSION_V2",
+    "compute_fundamental_factors",
+    "latest_filings",
+    "split_factor_since",
+    "ttm_net_profit",
     "MARKETS",
     "MIN_HISTORY",
     "VERSION",

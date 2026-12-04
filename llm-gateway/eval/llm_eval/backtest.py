@@ -9,6 +9,11 @@
 上場廃止になった銘柄が抜けるので、成績はよく出すぎる。結果は上限の見積もりとして読む。
 
 日足は ``screen_bars`` に 1 銘柄 1 行で保存し、次からは取り直さない (取得元の負荷とレート制限への配慮)。
+
+**版 2** (``--version s1-v2``、PR3): 値動きの因子に決算の因子を足す。決算の数字はエージェントから取り込んだ
+``fundamentals`` の、基準日の前日までに提出された書類だけを使う。時価総額は分割だけを調整した終値
+(``screen_split_bars``) で計算する。``--fundamentals-only`` なら、決算の数字を取り込んだ銘柄だけで
+ユニバースを作る (標本で検証するとき。版 1 も同じ銘柄で比べる)。
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ import io
 import json
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -27,18 +33,24 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.engine import Engine
 from stock_factors import (
     FACTOR_NAMES,
+    FACTOR_NAMES_V2,
     MIN_HISTORY,
     VERSION,
+    VERSION_V2,
     clean_closes,
     compute_factors,
+    compute_fundamental_factors,
+    latest_filings,
     read_jpx_list,
     score_factors,
     select_by_trading_value,
     select_top,
+    split_factor_since,
 )
 from stock_factors.fetch import download_bars
 from stock_factors.universe import JPX_LIST_URL, VALUE_WINDOW
 
+from llm_eval import fundamentals as fundamentals_store
 from llm_eval.prices import TOPIX
 from llm_eval.screen_db import screen_bars
 from llm_eval.screen_metrics import cross_section, hac_mean, rank_ic
@@ -148,6 +160,25 @@ def load_bars(
     return close.loc[window].astype(np.float32), volume.loc[window].astype(np.float32)
 
 
+@dataclass(frozen=True)
+class Fundamentals:
+    """版 2 の決算の因子に要るもの。"""
+
+    filings: pd.DataFrame  # stock-factors の latest_filings に渡す形
+    split_close: pd.DataFrame  # 分割だけを調整した終値 (index は日付、列は銘柄)
+    splits: pd.DataFrame  # 分割の倍率 (分割のない日は 0)
+
+
+def fundamental_frame(fund: Fundamentals, day: pd.Timestamp, names: Sequence[str]) -> pd.DataFrame:
+    """``day`` の決算の因子と規模 (``day`` の前日までに提出された書類だけを使う)。"""
+    latest = latest_filings(fund.filings, day)
+    since = pd.to_datetime(latest["submit_date"]) if len(latest) else pd.Series(dtype="datetime64[ns]")
+    split = split_factor_since(fund.splits, since.reindex([n for n in names if n in since.index]))
+    upto = fund.split_close.loc[:day]
+    price = upto.ffill(limit=5).iloc[-1] if len(upto) else pd.Series(dtype=float)
+    return compute_fundamental_factors(latest, price.reindex(list(names)), split)
+
+
 def month_end_positions(index: pd.DatetimeIndex, first: int, last: int) -> list[int]:
     """``first``〜``last`` 行目の中で、各月の最後の営業日の行番号。
 
@@ -166,10 +197,16 @@ def backtest(
     top_n: int = TOP_N,
     horizon: int = HORIZON,
     bench: str = TOPIX,
+    fund: Fundamentals | None = None,
+    only: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """月ごとの指標の一覧。``close`` には ``bench`` の列も入れておく。"""
+    """月ごとの指標の一覧。``close`` には ``bench`` の列も入れておく。
+
+    ``fund`` を渡すと版 2 (決算の因子を足す)。``only`` を渡すと、その銘柄だけでユニバースを作る。
+    """
     close = clean_closes(close)
-    stocks = [c for c in close.columns if c != bench]
+    stocks = [c for c in close.columns if c != bench and (only is None or c in only)]
+    names_v = FACTOR_NAMES if fund is None else FACTOR_NAMES_V2
     stock_close, stock_volume = close[stocks], volume.reindex(columns=stocks)
     filled = close.ffill(limit=5)
     rows = []
@@ -184,7 +221,10 @@ def backtest(
         hist_c = hist_c[names].astype(float)
         hist_v = hist_v[names].astype(float)
         factors = compute_factors(hist_c, hist_v)
-        scored = score_factors(factors, sectors)
+        if fund is not None:
+            extra = fundamental_frame(fund, close.index[i], names)
+            factors = pd.concat([factors, extra], axis=1)
+        scored = score_factors(factors[list(names_v)], sectors)
         start, end = filled.iloc[i], filled.iloc[i + horizon]
         ret = (end[names] / start[names] - 1).astype(float)
         bench_ret = float(end[bench] / start[bench] - 1)
@@ -192,7 +232,9 @@ def backtest(
         top = select_top(scored["score"], sectors, n=top_n, per_sector=TOP_PER_SECTOR)
         selected = pd.Series(scored.index.isin(top), index=scored.index)
         stats = cross_section(scored["score"], excess, selected)
-        stats["factor_ic"] = {name: rank_ic(factors[name], excess) for name in FACTOR_NAMES}
+        stats["factor_ic"] = {name: rank_ic(factors[name], excess) for name in factors.columns}
+        if fund is not None:
+            stats["fundamental_coverage"] = float(factors["earnings_yield"].notna().mean())
         stats["selected_vs_topix"] = float(excess[top].mean()) if top else None
         stats["base_date"] = close.index[i].date().isoformat()
         stats["universe_size"] = len(names)
@@ -201,12 +243,12 @@ def backtest(
     return rows
 
 
-def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize(rows: list[dict[str, Any]], version: str = VERSION) -> dict[str, Any]:
     """月ごとの指標をまとめる。21 営業日先はほぼ翌月末なので、重なりは 1 回分だけ見込む。"""
     if not rows:
         return {"months": 0}
     out: dict[str, Any] = {
-        "version": VERSION,
+        "version": version,
         "months": len(rows),
         "period": [rows[0]["base_date"], rows[-1]["base_date"]],
         "ic": hac_mean([r["ic"] for r in rows], 1),
@@ -223,9 +265,20 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for key in ("top_decile_excess", "selected_excess", "selected_vs_topix"):
         m = out[key]["mean"]
         out[f"{key}_annualized"] = m * MONTHS_PER_YEAR if m is not None else None
+    factor_names = list(dict.fromkeys(name for r in rows for name in (r.get("factor_ic") or {})))
     out["factor_ic"] = {
-        name: hac_mean([(r["factor_ic"] or {}).get(name) for r in rows], 1)["mean"] for name in FACTOR_NAMES
+        name: hac_mean([(r["factor_ic"] or {}).get(name) for r in rows], 1)["mean"] for name in factor_names
     }
+    # 期間を前半と後半に分けた IC (固定の重みなので学習はしないが、時期による違いを見る)
+    half = len(rows) // 2
+    out["ic_halves"] = [
+        hac_mean([r["ic"] for r in part], 1) | {"period": [part[0]["base_date"], part[-1]["base_date"]]}
+        for part in (rows[:half], rows[half:])
+        if part
+    ]
+    coverage = [r["fundamental_coverage"] for r in rows if r.get("fundamental_coverage") is not None]
+    if coverage:
+        out["fundamental_coverage"] = round(float(np.mean(coverage)), 3)
     by_year: dict[str, list[float]] = {}
     for r in rows:
         if r["ic"] is not None:
@@ -250,7 +303,12 @@ def run_backtest(
     today: date | None = None,
     jpx_list: bytes | None = None,
     fetch: Fetch = download_bars,
+    version: str = VERSION,
+    fundamentals_only: bool = False,
+    split_fetch: Callable[..., tuple[pd.DataFrame, ...]] | None = None,
 ) -> dict[str, Any]:
+    if version not in (VERSION, VERSION_V2):
+        raise ValueError(f"版は {VERSION} か {VERSION_V2}: {version}")
     today = today or date.today()
     as_of, listings = read_jpx_list(jpx_list if jpx_list is not None else fetch_jpx_list())
     tickers = [x.ticker for x in listings]
@@ -261,12 +319,24 @@ def run_backtest(
     if TOPIX not in close.columns:
         raise RuntimeError("TOPIX (1306.T) の日足を取得できませんでした")
     first_base = pd.Timestamp(today - timedelta(days=int(365.25 * years)))
+    fund, only = None, None
+    if version == VERSION_V2 or fundamentals_only:
+        filings = fundamentals_store.load_filings(engine)
+        if filings.empty:
+            raise RuntimeError("決算の数字がありません (llm-eval screen で取り込む)")
+        only = set(filings["ticker"]) if fundamentals_only else None
+        if version == VERSION_V2:
+            names = sorted(set(filings["ticker"]) & set(close.columns))
+            kwargs = {"fetch": split_fetch} if split_fetch is not None else {}
+            split_close, splits = fundamentals_store.load_split_bars(engine, names, start, today, **kwargs)
+            fund = Fundamentals(filings, split_close, splits)
     rows = [
         r
-        for r in backtest(close, volume, sectors, universe=universe)
+        for r in backtest(close, volume, sectors, universe=universe, fund=fund, only=only)
         if pd.Timestamp(r["base_date"]) >= first_base
     ]
-    result = summarize(rows)
+    result = summarize(rows, version)
+    result["fundamentals_only"] = fundamentals_only
     result["listings"] = {"as_of": as_of.isoformat() if as_of else None, "count": len(listings)}
     result["bars"] = {"tickers": int(close.shape[1]), "days": int(close.shape[0])}
     result["monthly"] = [

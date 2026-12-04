@@ -231,6 +231,14 @@ class Settings:
     screen_stage1_top: int = int(os.getenv("SCREEN_STAGE1_TOP", "100"))
     # 空なら stock_factors の既定 (JPX の公開 URL)
     screen_jpx_list_url: str = os.getenv("SCREEN_JPX_LIST_URL", "")
+    # 段 1 の版 2 (PR3): EDINET の決算の数字の因子 (割安さ・質・業績の変化) を足す。毎晩 FUNDAMENTALS_TIME に
+    # 書類一覧を FUNDAMENTALS_FROM までさかのぼって取り (1 回に FUNDAMENTALS_INDEX_DAYS 日)、ユニバースの
+    # 決算の数字を 1 回に FUNDAMENTALS_MAX_DOCS 通まで読む。EDINET_API_KEY が要る
+    screen_fundamentals_enabled: bool = os.getenv("SCREEN_FUNDAMENTALS_ENABLED", "false").lower() == "true"
+    fundamentals_time: str = os.getenv("FUNDAMENTALS_TIME", "02:30")
+    fundamentals_from: str = os.getenv("FUNDAMENTALS_FROM", "")
+    fundamentals_index_days: int = int(os.getenv("FUNDAMENTALS_INDEX_DAYS", "60"))
+    fundamentals_max_docs: int = int(os.getenv("FUNDAMENTALS_MAX_DOCS", "1500"))
     # 詳細レポートの評価を早める (§4.5)。
     # A1: レポートに 5 営業日の判断も書かせる (プロンプトの版が変わる)
     short_verdict_enabled: bool = os.getenv("SHORT_VERDICT_ENABLED", "false").lower() == "true"

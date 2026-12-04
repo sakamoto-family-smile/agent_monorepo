@@ -1,4 +1,4 @@
-"""評価サービス (llm-eval) 向けの内部 API (PROPOSAL-0018 / 0020)。レポート・絞り込みの点数の読み取り、
+"""評価サービス (llm-eval) 向けの内部 API (PROPOSAL-0018 / 0020)。レポート・絞り込みの点数・決算の数字の読み取り、
 管理者への LINE 通知、予測帯を外れた分析の要因のニュースでの調べ、
 学習の締め切りより後の期間の、過去の日付での分析と締め切りの確認 (PROPOSAL-0020 §4.5.1)。
 
@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 import config
+from services import fundamentals_repo
 from services.database import list_reports_for_eval
 from services.line_client import get_line_bot_client
 from services.screening_repo import MAX_RUNS_PER_PAGE, list_runs_for_eval
@@ -97,6 +98,20 @@ async def screens_for_eval(
     runs = await list_runs_for_eval(since_id=since_id, limit=limit)
     next_since_id = runs[-1]["id"] if runs else since_id
     return {"runs": runs, "next_since_id": next_since_id}
+
+
+@router.get("/fundamentals", dependencies=[Depends(_require_token)])
+async def fundamentals_for_eval(
+    since_id: int = Query(default=0, ge=0),
+    limit: int = Query(default=fundamentals_repo.MAX_ROWS_PER_PAGE, ge=1, le=fundamentals_repo.MAX_ROWS_PER_PAGE),
+):
+    """id が since_id より大きい決算の数字 (EDINET の書類 1 通ずつ、提出日付き) を古い順に返す (PROPOSAL-0020 PR3)。
+
+    llm-eval が段 1 の版 2 の過去の検証と、個別部分の採点に使う。
+    """
+    rows = await fundamentals_repo.list_for_eval(since_id=since_id, limit=limit)
+    next_since_id = rows[-1]["id"] if rows else since_id
+    return {"fundamentals": rows, "next_since_id": next_since_id}
 
 
 class Notice(BaseModel):

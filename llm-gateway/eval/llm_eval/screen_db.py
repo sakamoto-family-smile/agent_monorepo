@@ -89,3 +89,30 @@ screen_bars = Table(
     Column("requested_end", Date, nullable=False),
     Column("fetched_at", DateTime(timezone=True), nullable=False),
 )
+
+# 決算の数字 (PROPOSAL-0020 PR3)。エージェントの `fundamentals` の写し (GET /internal/fundamentals)。
+# 段 1 の版 2 の過去の検証に使う。数字は提出日の翌日から使う
+fundamentals = Table(
+    "fundamentals",
+    metadata,
+    Column("doc_id", String, primary_key=True),
+    Column("agent_id", Integer, nullable=False, index=True),
+    Column("ticker", String, nullable=False, index=True),
+    Column("doc_type", String, nullable=False),
+    Column("submit_date", Date, nullable=False),
+    Column("period_end", Date),
+    Column("period_kind", String),
+    Column("status", String, nullable=False),
+    Column("values", Text),  # JSON
+)
+
+# 時価総額の計算に使う日足 (分割だけを調整した終値と、分割の倍率)。1 銘柄 1 行に圧縮して持つ
+screen_split_bars = Table(
+    "screen_split_bars",
+    metadata,
+    Column("ticker", String, primary_key=True),
+    Column("payload", LargeBinary),  # npz: d (1970-01-01 からの日数) / c (分割調整の終値) / s (分割の倍率。なければ 0)
+    Column("requested_start", Date, nullable=False),
+    Column("requested_end", Date, nullable=False),
+    Column("fetched_at", DateTime(timezone=True), nullable=False),
+)

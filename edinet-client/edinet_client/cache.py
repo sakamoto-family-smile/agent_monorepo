@@ -14,7 +14,8 @@ import asyncio
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
-ContentType = Literal["pdf", "xbrl_zip", "attach_zip"]
+# csv_zip: XBRL を CSV にした zip (API の type=5)。Arelle なしで数値を読める
+ContentType = Literal["pdf", "xbrl_zip", "attach_zip", "csv_zip"]
 
 
 @runtime_checkable
@@ -43,6 +44,7 @@ class LocalCache:
         "pdf": ".pdf",
         "xbrl_zip": ".zip",
         "attach_zip": ".zip",
+        "csv_zip": ".zip",
     }
 
     def __init__(self, root: str | Path) -> None:
@@ -112,12 +114,14 @@ class GcsCache:
         "pdf": ".pdf",
         "xbrl_zip": ".zip",
         "attach_zip": ".zip",
+        "csv_zip": ".zip",
     }
 
     _MIME_MAP: dict[ContentType, str] = {
         "pdf": "application/pdf",
         "xbrl_zip": "application/zip",
         "attach_zip": "application/zip",
+        "csv_zip": "application/zip",
     }
 
     def __init__(

@@ -20,6 +20,9 @@ BATCH_SIZE = 100
 PAUSE_SEC = 1.0
 RETRIES = 2
 
+# 指定すると yfinance に配当・分割の列も求める (``actions=True``)
+ACTION_FIELDS = ("Dividends", "Stock Splits")
+
 Downloader = Callable[..., pd.DataFrame]
 
 
@@ -44,13 +47,17 @@ def download_bars(
     end: date,
     *,
     fields: Sequence[str] = ("Close", "Volume"),
+    auto_adjust: bool = True,
     batch_size: int = BATCH_SIZE,
     pause: float = PAUSE_SEC,
     retries: int = RETRIES,
     download: Downloader | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[pd.DataFrame, ...]:
-    """``start``〜``end`` (両端を含む) の調整後の値を ``fields`` の順に返す (既定は終値と出来高)。
+    """``start``〜``end`` (両端を含む) の値を ``fields`` の順に返す (既定は調整後の終値と出来高)。
+
+    ``auto_adjust=False`` なら終値は分割だけを調整した値になる (時価総額の計算に使う)。
+    ``fields`` に ``"Stock Splits"`` を入れると、分割の倍率 (分割のない日は 0) も返す。
     index は日付 (昇順)、列は銘柄。列は ``"Close"`` (なければ最初の項目) にそろえる。
 
     取れなかった銘柄は列がない (または全て NaN)。
@@ -70,7 +77,8 @@ def download_bars(
                     tickers=batch,
                     start=start.isoformat(),
                     end=(end + timedelta(days=1)).isoformat(),
-                    auto_adjust=True,
+                    auto_adjust=auto_adjust,
+                    actions=any(f in ACTION_FIELDS for f in fields),
                     group_by="column",
                     threads=True,
                     progress=False,

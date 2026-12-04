@@ -2,7 +2,8 @@
 
 - A1: 5 営業日の判断を、21 営業日の判断と同じ決まり (TOPIX 比・中立の幅 ±k·σ·√5) で採点する → ``outcomes_short``
 - B1: 21 営業日の超過リターンから、その基準日の約 1000 銘柄の横断面で業種と段 1 の因子で説明できる分を
-  回帰で除き、残り (個別部分) で採点する → ``outcomes_resid``
+  回帰で除き、残り (個別部分) で採点する → ``outcomes_resid``。段 1 の版 2 (PR3) の回が基準日の直前に
+  あれば、その割安さ (PER・PBR の逆数) と規模 (時価総額の対数) も回帰に入れる
 - B2: 同じ週に分析した銘柄の中で、判断のスコアと超過リターンの順位相関、強気と弱気の差を取る (まとめで計算する)
 
 まとめは、前向きの分析 (利用者・パネルなど) と、過去の日付の分析 (run_kind=backfill) を分けて出す。
@@ -10,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -37,6 +39,7 @@ from llm_eval.calendar import TSE, add_business_days, market_for_ticker
 from llm_eval.db import outcomes, report_snapshots
 from llm_eval.fast_db import outcomes_resid, outcomes_short, report_extras
 from llm_eval.prices import MarketData
+from llm_eval.screen_db import screen_runs, screen_snapshots
 from llm_eval.screen_metrics import hac_mean
 
 log = logging.getLogger(__name__)
@@ -54,6 +57,11 @@ STANCE_SIGN = {metrics.BULLISH: 1.0, metrics.NEUTRAL: 0.0, metrics.BEARISH: -1.0
 BACKFILL = "backfill"
 
 Bars = Callable[[list[str], date, date], tuple[pd.DataFrame, pd.DataFrame]]
+# B1 で回帰に足す、段 1 の版 2 の値 (割安さと規模)。基準日からこれ以内の回の値を使う
+RESID_EXTRA = ("earnings_yield", "book_yield", "log_mcap")
+EXTRA_MAX_AGE = timedelta(days=7)
+# 足す値は、回帰に使う銘柄のこれ以上に値があるときだけ使う
+EXTRA_MIN_COVERAGE = 0.5
 
 
 def _parse_date(value: Any) -> date | None:
@@ -218,6 +226,7 @@ def residualize(
     *,
     bench: str = scoring.TOPIX,
     universe: int = UNIVERSE,
+    extra: pd.DataFrame | None = None,
 ) -> Residuals:
     """基準日の平均売買代金の上位 ``universe`` 銘柄 (と ``tickers``) の横断面で、21 営業日の超過リターンを
     業種 (それぞれの定数項) と段 1 の因子 (標準化) に回帰し、``tickers`` の説明できる分と残りを返す。
@@ -243,6 +252,12 @@ def residualize(
     if len(rows) < MIN_UNIVERSE:
         return Residuals({}, None, len(rows))
     z = pd.DataFrame({name: _zscore(factors.loc[rows, name]) for name in FACTOR_NAMES})
+    if extra is not None:
+        for name in RESID_EXTRA:
+            if name in extra.columns:
+                col = pd.to_numeric(extra[name], errors="coerce").reindex(rows)
+                if col.notna().mean() >= EXTRA_MIN_COVERAGE:
+                    z[name] = _zscore(col)
     groups = sectors.reindex(rows).fillna("不明").astype(str)
     dummies = pd.get_dummies(groups, dtype=float)
     x = pd.concat([dummies, z], axis=1).to_numpy(dtype=float)
@@ -254,6 +269,32 @@ def residualize(
     r2 = 1 - float((resid**2).sum()) / sst if sst > 0 else None
     values = {t: (float(excess[t]), float(fitted[t]), float(resid[t])) for t in tickers if t in fitted.index}
     return Residuals(values, r2, len(rows))
+
+
+def stage1_extra(engine: Engine, base: date) -> pd.DataFrame | None:
+    """基準日以前 ``EXTRA_MAX_AGE`` 以内の、いちばん新しい段 1 の版 2 の回の、割安さと規模 (index は銘柄)。"""
+    with engine.connect() as conn:
+        run = conn.execute(
+            select(screen_runs.c.run_id)
+            .where(
+                screen_runs.c.stage == 1,
+                screen_runs.c.version.like("s1-v2%"),
+                screen_runs.c.base_date <= base,
+                screen_runs.c.base_date >= base - EXTRA_MAX_AGE,
+            )
+            .order_by(screen_runs.c.base_date.desc())
+            .limit(1)
+        ).first()
+        if run is None:
+            return None
+        snaps = conn.execute(
+            select(screen_snapshots.c.ticker, screen_snapshots.c.factors).where(screen_snapshots.c.run_id == run.run_id)
+        ).all()
+    rows = {}
+    for t, raw in snaps:
+        f = json.loads(raw) if raw else {}
+        rows[t] = {name: f.get(name) for name in RESID_EXTRA}
+    return pd.DataFrame.from_dict(rows, orient="index") if rows else None
 
 
 def score_resid_due(engine: Engine, bars: Bars, sectors: pd.Series, *, universe: int = UNIVERSE) -> dict[str, int]:
@@ -289,7 +330,10 @@ def score_resid_due(engine: Engine, bars: Bars, sectors: pd.Series, *, universe:
         for p in tse:
             by_dates.setdefault((p["base_date"], p["end_date"]), []).append(p)
         for (base, end), group in sorted(by_dates.items()):
-            res = residualize(close, volume, sectors, base, end, [p["ticker"] for p in group], universe=universe)
+            res = residualize(
+                close, volume, sectors, base, end, [p["ticker"] for p in group], universe=universe,
+                extra=stage1_extra(engine, base),
+            )
             for p in group:
                 rows.append(_resid_row(p, res, now))
     with engine.begin() as conn:
