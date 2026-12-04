@@ -184,3 +184,26 @@ def test_migration_0006_matches_models_and_downgrades(tmp_path, monkeypatch):
         assert not {"universe_members", "screen_runs", "screen_scores"} & set(sa.inspect(engine).get_table_names())
     finally:
         engine.dispose()
+
+
+def test_build_scores_v2_fills_missing_fundamentals_and_records_n_factors():
+    from agents.screening.stage1 import build_scores
+    from stock_factors import FACTOR_NAMES, FACTOR_NAMES_V2, FUNDAMENTAL_FACTORS, SIZE
+
+    rng = np.random.default_rng(1)
+    tickers = [f"{1000 + i}.T" for i in range(6)]
+    idx = pd.bdate_range("2025-10-01", periods=300)
+    close = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0, 0.01, (300, 6)), axis=0)), index=idx, columns=tickers)
+    # 決算の数字のない銘柄は、値動きでは一番強い
+    close[tickers[-1]] = np.linspace(50, 200, 300)
+    volume = pd.DataFrame(1e6, index=idx, columns=tickers)
+    fund = pd.DataFrame(rng.normal(size=(6, 6)), index=tickers, columns=[*FUNDAMENTAL_FACTORS, SIZE])
+    fund.loc[tickers[-1]] = np.nan
+    members = [{"ticker": t, "sector33": "電気機器"} for t in tickers]
+
+    scores = {s["ticker"]: s for s in build_scores(close, volume, members, top_n=1, fundamentals=fund)}
+
+    assert scores[tickers[0]]["factors"]["n_factors"] == len(FACTOR_NAMES_V2)
+    assert scores[tickers[-1]]["factors"]["n_factors"] == len(FACTOR_NAMES)
+    # 決算の因子が中立の 0.5 で入るので、点数は値動きの因子だけの平均より下がる
+    assert scores[tickers[-1]]["score"] < 0.9

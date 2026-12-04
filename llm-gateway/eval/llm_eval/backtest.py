@@ -34,6 +34,7 @@ from sqlalchemy.engine import Engine
 from stock_factors import (
     FACTOR_NAMES,
     FACTOR_NAMES_V2,
+    FUNDAMENTAL_FACTORS,
     MIN_HISTORY,
     VERSION,
     VERSION_V2,
@@ -224,7 +225,7 @@ def backtest(
         if fund is not None:
             extra = fundamental_frame(fund, close.index[i], names)
             factors = pd.concat([factors, extra], axis=1)
-        scored = score_factors(factors[list(names_v)], sectors)
+        scored = score_factors(factors[list(names_v)], sectors, neutral=FUNDAMENTAL_FACTORS if fund is not None else ())
         start, end = filled.iloc[i], filled.iloc[i + horizon]
         ret = (end[names] / start[names] - 1).astype(float)
         bench_ret = float(end[bench] / start[bench] - 1)

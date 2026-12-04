@@ -141,7 +141,9 @@ def build_scores(
     if fundamentals is not None:
         factors = pd.concat([factors, fundamentals.reindex(factors.index)[[*FUNDAMENTAL_FACTORS, SIZE]]], axis=1)
         names = FACTOR_NAMES_V2
-    scored = score_factors(factors[list(names)], sectors)
+    # 版 2 は決算の数字のない因子を中立の順位で埋める (値動きの因子だけで上位に浮かないように)
+    neutral = FUNDAMENTAL_FACTORS if fundamentals is not None else ()
+    scored = score_factors(factors[list(names)], sectors, neutral=neutral)
     selected = set(select_top(scored["score"], sectors, n=top_n, per_sector=TOP_PER_SECTOR))
     out = []
     for t in tickers:
@@ -157,8 +159,12 @@ def build_scores(
                 "control": False,
                 "sector33": sectors[t],
                 "factors": {
-                    name: (None if pd.isna(raw[name]) else round(float(raw[name]), 6))
-                    for name in (names if fundamentals is None else (*names, SIZE))
+                    **{
+                        name: (None if pd.isna(raw[name]) else round(float(raw[name]), 6))
+                        for name in (names if fundamentals is None else (*names, SIZE))
+                    },
+                    # 版 2 だけ、値のあった因子の数 (決算の数字が欠けて中立で埋めた銘柄を見分ける)
+                    **({} if fundamentals is None else {"n_factors": int(scored.at[t, "n_factors"])}),
                 },
             }
         )

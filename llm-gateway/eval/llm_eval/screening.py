@@ -161,7 +161,8 @@ def score_run(engine: Engine, run: dict[str, Any], fetch: Fetch = download_bars)
     factors = snaps["factors"].dropna().map(json.loads)
     if len(factors):
         f = pd.DataFrame(list(factors), index=factors.index)
-        factor_ic = {name: rank_ic(f[name], excess) for name in f.columns}
+        # n_factors (版 2 の値のあった因子の数) は因子ではないので除く
+        factor_ic = {name: rank_ic(f[name], excess) for name in f.columns if name != "n_factors"}
     now = datetime.now(UTC)
     with engine.begin() as conn:
         conn.execute(
