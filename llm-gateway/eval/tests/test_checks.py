@@ -89,6 +89,26 @@ def test_number_mismatch_skips_parenthesized_note_after_label():
     assert checks.number_mismatches("P10 (下位10%): 3,000", bands, None)[0]["text"] == 3000.0
 
 
+def test_number_mismatch_ignores_relative_quantities():
+    # 実際のレポート (8750.T) で誤報になった書き方。率・幅・括弧内の値のあとの別の数字は値と読まない
+    bands = {"10": 1748.47, "50": 1933.73, "75": 2043.0, "90": 2144.55}
+    base = 1896.70
+    text = (
+        "| 現在値 | 1,896.70 | — |\n"
+        "  - 1,922.71（期間高値）。現在値から約1.4%上です。\n"
+        "| モンテカルロの中央値 | 現在値比 約+2%（小幅な上昇） |\n"
+        "起点は現在値の 1,896.70 です。\n"
+        "| P10 | 1,748.47 | 約 −7.8% |\n"
+        "- P50 から P90 までの幅（約211円）は、P10 から P50 までの幅（約185円）より広い。\n"
+        "- 50%の確率で収まる範囲（P25〜P75）は 1,828.72〜2,043.00\n"
+        "- P10（1,748.47）は SMA50（約1,777）を下回ります\n"
+    )
+    assert checks.number_mismatches(text, bands, base) == []
+    # 率のあとでも、ラベルに結び付いた本当の食い違いは拾う
+    assert checks.number_mismatches("現在値から約1.4%上。起点価格: 1,700 円", None, base)[0]["text"] == 1700.0
+    assert checks.number_mismatches("P10（1,600.00）は SMA50 を下回る", bands, None)[0]["text"] == 1600.0
+
+
 def test_parse_created_at_assumes_utc():
     assert checks.parse_created_at("2026-11-27 08:30:00") == datetime(2026, 11, 27, 8, 30, tzinfo=UTC)
     assert checks.parse_created_at("bad") is None
