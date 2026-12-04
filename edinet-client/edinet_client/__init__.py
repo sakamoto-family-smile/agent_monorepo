@@ -17,7 +17,7 @@ from edinet_client._xbrl_parser import XbrlFinancials, XbrlSegment, parse_xbrl_z
 from edinet_client.cache import Cache, ContentType, GcsCache, InMemoryCache, LocalCache
 from edinet_client.client import EdinetClient
 from edinet_client.code_resolver import EdinetCodeRecord, EdinetCodeResolver
-from edinet_client.csv_financials import CsvFinancials, parse_financials_csv
+from edinet_client.csv_financials import CsvFinancials, parse_financials_csv, parse_text_sections
 from edinet_client.types import (
     DisclosureStatus,
     DocumentBody,
@@ -47,5 +47,6 @@ __all__ = [
     "XbrlSegment",
     "__version__",
     "parse_financials_csv",
+    "parse_text_sections",
     "parse_xbrl_zip",
 ]

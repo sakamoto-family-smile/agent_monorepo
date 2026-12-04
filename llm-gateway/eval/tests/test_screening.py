@@ -77,3 +77,56 @@ def test_ingest_scores_week_end_runs_only(engine):
 
     summary = screening.summary(engine)
     assert summary["weeks"] == 1 and summary["ic"]["mean"] > 0.99
+
+
+# --- 段 2 (PROPOSAL-0020 PR4) ---
+
+
+def _stage2_run(run_id: int, base_date: str) -> dict:
+    """候補 40 (段 1 の上位 30 + 対照 10)。段 2 の点数は値動きとよく合い、段 1 の点数は逆向き。"""
+    scores = []
+    for i, t in enumerate(TICKERS):
+        control = i < 10
+        scores.append(
+            {"ticker": t, "score": round(i / 10 - 2, 2), "rank": 40 - i, "selected": i >= 35, "control": control,
+             "sector33": ["電気機器", "銀行業", "小売業"][i % 3],
+             "factors": {"momentum_12_1": i / 40, "stage1_score": 1 - i / 40}}
+        )
+    return {"id": run_id, "stage": 2, "version": "s2-v1", "base_date": base_date, "universe_version": "2026-10",
+            "scores": scores}
+
+
+def test_stage2_run_is_scored_even_mid_week_and_reports_lift(engine):
+    import json as _json
+
+    runs = [_stage2_run(5, "2026-10-29")]  # 木曜でも段 2 は採点する
+    assert screening.ingest_screens(engine, _client(runs)) == 1
+    with engine.connect() as conn:
+        assert conn.execute(select(screen_runs.c.status)).scalar() == "pending"
+    assert screening.score_due(engine, date(2026, 12, 1), _fetch()) == {"scored": 1}
+    with engine.connect() as conn:
+        stats = dict(conn.execute(select(screen_stats)).one()._mapping)
+    lift = _json.loads(stats["detail"])["stage2"]
+    assert lift["n_top"] == 30 and lift["n_control"] == 10
+    assert lift["ic_top"] > 0.99 and lift["ic_control"] > 0.99 and lift["ic_within"] > 0.99
+    assert lift["stage1_ic"] < -0.99
+    assert lift["picked_excess"] > 0 > lift["stage1_pick_excess"] and lift["lift"] > 0
+    assert lift["control_gap"] > 0  # 対照は値動きの小さい側 (i < 10)
+    assert "stage1_score" in _json.loads(stats["detail"])["factor_ic"]
+
+    out = screening.summary_by_stage(engine)
+    assert set(out) == {"stage2"} and out["stage2"]["stage2"]["lift"]["mean"] > 0
+
+
+def test_stage2_lift_handles_small_groups():
+    from llm_eval.screen_metrics import stage2_lift
+
+    snaps = pd.DataFrame(
+        {"score": [1.0, 0.0, -1.0], "selected": [True, False, False], "control": [False, False, True],
+         "sector33": ["a", "a", "b"], "stage1_score": [0.1, 0.9, 0.5]},
+        index=["x", "y", "z"],
+    )
+    out = stage2_lift(snaps, pd.Series({"x": 0.05, "y": -0.01, "z": 0.0}))
+    assert out["ic_top"] is None and out["ic_within"] is None
+    assert out["picked_excess"] > 0 and out["lift"] > 0  # 段 1 の順位だけなら y を選んでいた
+    assert stage2_lift(snaps, pd.Series(dtype=float)) == {}

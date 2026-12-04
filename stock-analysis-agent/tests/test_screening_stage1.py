@@ -160,7 +160,7 @@ async def test_internal_screens_api_pages_runs(db, monkeypatch):
     assert run["n_scored"] == 1
     assert run["scores"][0] == {
         "ticker": "1000.T", "score": 0.7, "rank": 1, "selected": True, "control": False,
-        "sector33": "電気機器", "factors": {"x": 1.0},
+        "sector33": "電気機器", "factors": {"x": 1.0}, "prev_rank": None, "reason": None, "risks": None,
     }
     rest = client.get("/internal/screens", params={"since_id": first["next_since_id"], "limit": 5}, headers=headers).json()
     assert [r["base_date"] for r in rest["runs"]] == ["2026-11-27"]

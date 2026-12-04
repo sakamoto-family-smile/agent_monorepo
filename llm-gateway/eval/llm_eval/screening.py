@@ -34,7 +34,7 @@ from llm_eval.screen_db import (
     screen_snapshots,
     screen_stats,
 )
-from llm_eval.screen_metrics import cross_section, hac_mean, rank_ic
+from llm_eval.screen_metrics import cross_section, hac_mean, rank_ic, stage2_lift
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,11 @@ OVERLAP_LAGS = 4
 MAX_PAGES = 30
 # 基準日・最終日の終値が欠けていたら、この日数までは直前の終値を使う
 FILL_LIMIT = 3
+# 因子ごとの IC に要る銘柄数。段 2 は候補が 120 銘柄ほどなので少し下げる
+MIN_FACTOR_NAMES = 30
+STAGE2_MIN_NAMES = 20
+# 段 2 の週ごとの上乗せの指標 (screen_stats.detail の stage2)
+STAGE2_KEYS = ("ic_within", "ic_top", "ic_control", "stage1_ic", "picked_excess", "stage1_pick_excess", "lift", "control_gap")
 
 Fetch = Callable[..., tuple[pd.DataFrame, pd.DataFrame]]
 
@@ -88,7 +93,8 @@ def ingest_screens(engine: Engine, client: httpx.Client) -> int:
 
 def _store_run(engine: Engine, run: dict[str, Any]) -> None:
     base = date.fromisoformat(run["base_date"])
-    week_end = is_week_end(base)
+    # 段 2 以降は毎週 1 回なので、基準日が週の途中 (金曜が休場など) でも採点する
+    week_end = is_week_end(base) or int(run["stage"]) >= 2
     with engine.begin() as conn:
         if conn.execute(select(screen_runs.c.run_id).where(screen_runs.c.run_id == run["id"])).first():
             return
@@ -161,8 +167,13 @@ def score_run(engine: Engine, run: dict[str, Any], fetch: Fetch = download_bars)
     factors = snaps["factors"].dropna().map(json.loads)
     if len(factors):
         f = pd.DataFrame(list(factors), index=factors.index)
+        min_names = STAGE2_MIN_NAMES if run["stage"] >= 2 else MIN_FACTOR_NAMES
         # n_factors (版 2 の値のあった因子の数) は因子ではないので除く
-        factor_ic = {name: rank_ic(f[name], excess) for name in f.columns if name != "n_factors"}
+        factor_ic = {name: rank_ic(f[name], excess, min_names) for name in f.columns if name != "n_factors"}
+    detail: dict[str, Any] = {"factor_ic": factor_ic}
+    if run["stage"] >= 2:
+        s1 = pd.to_numeric(factors.map(lambda d: d.get("stage1_score")), errors="coerce").reindex(snaps.index)
+        detail["stage2"] = stage2_lift(snaps.assign(stage1_score=s1)[["score", "selected", "control", "sector33", "stage1_score"]], excess)
     now = datetime.now(UTC)
     with engine.begin() as conn:
         conn.execute(
@@ -179,7 +190,7 @@ def score_run(engine: Engine, run: dict[str, Any], fetch: Fetch = download_bars)
                 version=run["version"],
                 base_date=run["base_date"],
                 end_date=run["end_date"],
-                detail=json.dumps({"factor_ic": factor_ic}),
+                detail=json.dumps(detail),
                 created_at=now,
                 **stats,
             )
@@ -215,11 +226,13 @@ def score_due(engine: Engine, today: date, fetch: Fetch = download_bars) -> dict
     return counts
 
 
-def summary(engine: Engine, version: str | None = None) -> dict[str, Any]:
-    """採点した週の回の指標を、重なりを見込んだ信頼区間つきでまとめる。"""
+def summary(engine: Engine, version: str | None = None, stage: int | None = None) -> dict[str, Any]:
+    """採点した週の回の指標を、重なりを見込んだ信頼区間つきでまとめる。段 2 は段 1 への上乗せも出す。"""
     q = select(screen_stats).order_by(screen_stats.c.base_date)
     if version:
         q = q.where(screen_stats.c.version == version)
+    if stage is not None:
+        q = q.where(screen_stats.c.stage == stage)
     with engine.connect() as conn:
         rows = [dict(r._mapping) for r in conn.execute(q)]
     out: dict[str, Any] = {"weeks": len(rows)}
@@ -230,7 +243,17 @@ def summary(engine: Engine, version: str | None = None) -> dict[str, Any]:
         out[key] = hac_mean([r[key] for r in rows], OVERLAP_LAGS)
     ics = [r["ic"] for r in rows if r["ic"] is not None]
     out["ic_positive_share"] = sum(1 for v in ics if v > 0) / len(ics) if ics else None
+    lifts = [(json.loads(r["detail"]) if r["detail"] else {}).get("stage2") for r in rows]
+    if any(lifts):
+        out["stage2"] = {k: hac_mean([(d or {}).get(k) for d in lifts], OVERLAP_LAGS) for k in STAGE2_KEYS}
     return out
+
+
+def summary_by_stage(engine: Engine) -> dict[str, Any]:
+    """段ごとのまとめ (段 1 と段 2 を混ぜない)。"""
+    with engine.connect() as conn:
+        stages = sorted({r[0] for r in conn.execute(select(screen_stats.c.stage).distinct())})
+    return {f"stage{s}": summary(engine, stage=s) for s in stages}
 
 
 def run_daily(engine: Engine, client: httpx.Client | None, today: date, fetch: Fetch = download_bars) -> dict:

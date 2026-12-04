@@ -9,7 +9,7 @@
     llm-eval calibrate-k   # 中立の幅の k を固定パネルの過去データから決める (結果を表示するだけ)
     llm-eval summary       # 採点済みの件数と的中率 (Wilson の 95% 信頼区間つき)
     llm-eval screen        # 絞り込みの点数 (PROPOSAL-0020) を 1 回だけ取り込み、期日の来た週の回を採点する
-    llm-eval screen-summary  # 絞り込みの段 1 の週ごとの IC などのまとめ
+    llm-eval screen-summary  # 絞り込みの段ごとの週の IC などのまとめ (段 2 は段 1 への上乗せも)
     llm-eval backtest-screen # 段 1 の過去の検証 (--years 10 --universe 1000。日足は DB に保存して取り直さない。
                              # --version s1-v2 で決算の因子を足した版、--fundamentals-only で決算の数字のある銘柄だけ)
     llm-eval sim           # 仮想売買 (PROPOSAL-0019) を最初から計算し直す (--since で登録前からの参考の計算。保存しない)
@@ -346,7 +346,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "screen":
         print(json.dumps(run_screen(settings, engine), ensure_ascii=False))
     elif args.command == "screen-summary":
-        print(json.dumps(screening.summary(engine), ensure_ascii=False, indent=2, default=str))
+        print(json.dumps(screening.summary_by_stage(engine), ensure_ascii=False, indent=2, default=str))
     elif args.command == "backtest-screen":
         result = backtest.run_backtest(
             engine, years=args.years, universe=args.universe, version=args.version,

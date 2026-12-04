@@ -88,8 +88,10 @@ async def save_run(
     universe_version: str,
     n_universe: int,
     scores: list[dict[str, Any]],
+    source_run_id: int | None = None,
+    model: str | None = None,
 ) -> int:
-    """1 回分の点数を保存し、回の id を返す。"""
+    """1 回分の点数を保存し、回の id を返す。段 2 は元の段 1 の回と、点数を付けたモデルも残す。"""
     sm = get_sessionmaker()
     async with sm() as session, session.begin():
         run = ScreenRun(
@@ -99,6 +101,8 @@ async def save_run(
             universe_version=universe_version,
             n_universe=n_universe,
             n_scored=sum(1 for s in scores if s.get("score") is not None),
+            source_run_id=source_run_id,
+            model=model,
         )
         session.add(run)
         await session.flush()
@@ -113,6 +117,8 @@ async def save_run(
                 sector33=s.get("sector33"),
                 factors=json.dumps(s["factors"]) if s.get("factors") is not None else None,
                 reason=s.get("reason"),
+                prev_rank=s.get("prev_rank"),
+                risks=json.dumps(s["risks"], ensure_ascii=False) if s.get("risks") else None,
             )
             for s in scores
         )
@@ -145,6 +151,8 @@ async def list_runs_for_eval(since_id: int = 0, limit: int = MAX_RUNS_PER_PAGE) 
                     "n_universe": run.n_universe,
                     "n_scored": run.n_scored,
                     "created_at": run.created_at,
+                    "source_run_id": run.source_run_id,
+                    "model": run.model,
                     "scores": [
                         {
                             "ticker": s.ticker,
@@ -154,9 +162,62 @@ async def list_runs_for_eval(since_id: int = 0, limit: int = MAX_RUNS_PER_PAGE) 
                             "control": bool(s.control),
                             "sector33": s.sector33,
                             "factors": json.loads(s.factors) if s.factors else None,
+                            "prev_rank": s.prev_rank,
+                            "reason": s.reason,
+                            "risks": json.loads(s.risks) if s.risks else None,
                         }
                         for s in scores
                     ],
                 }
             )
     return out
+
+
+async def latest_run(stage: int) -> dict[str, Any] | None:
+    """``stage`` のいちばん新しい基準日の回 (点数は含めない)。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        run = await session.scalar(
+            select(ScreenRun).where(ScreenRun.stage == stage).order_by(ScreenRun.base_date.desc(), ScreenRun.id.desc())
+        )
+    if run is None:
+        return None
+    return {
+        "id": run.id,
+        "stage": run.stage,
+        "version": run.version,
+        "base_date": run.base_date,
+        "universe_version": run.universe_version,
+    }
+
+
+async def runs_from_source(stage: int, source_run_id: int) -> bool:
+    """``source_run_id`` の回から作った ``stage`` の回がもうあるか。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        n = await session.scalar(
+            select(func.count())
+            .select_from(ScreenRun)
+            .where(ScreenRun.stage == stage, ScreenRun.source_run_id == source_run_id)
+        )
+    return bool(n)
+
+
+async def load_scores(run_id: int) -> list[dict[str, Any]]:
+    """1 回分の銘柄ごとの点数 (順位の高い順。点数なしは最後)。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (await session.scalars(select(ScreenScore).where(ScreenScore.run_id == run_id))).all()
+    out = [
+        {
+            "ticker": r.ticker,
+            "score": r.score,
+            "rank": r.rank,
+            "selected": bool(r.selected),
+            "control": bool(r.control),
+            "sector33": r.sector33,
+            "factors": json.loads(r.factors) if r.factors else None,
+        }
+        for r in rows
+    ]
+    return sorted(out, key=lambda x: (x["rank"] is None, x["rank"] or 0, x["ticker"]))

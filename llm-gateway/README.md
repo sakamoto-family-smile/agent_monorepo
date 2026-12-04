@@ -38,6 +38,13 @@ make key ALIAS=stock-analysis-agent ENV_FILE=../stock-analysis-agent/config/loca
 make panel-key ENV_FILE=../stock-analysis-agent/config/local.env
 ```
 
+多段の絞り込みの段 2 (PROPOSAL-0020 PR4) は、さらに別のキーで軽いモデル (`stock-screen`) だけを呼ぶ。
+`SCREEN_LLM_GATEWAY_KEY` に書き込まれる (30 日 20 USD、20 回/分。週 120 件ほど)。
+
+```bash
+make screen-key ENV_FILE=../stock-analysis-agent/config/local.env
+```
+
 ## エージェント側の設定 (Agent SDK / Claude Code)
 
 stock-analysis-agent は `LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY` / `LLM_GATEWAY_MODEL` / `LLM_MODEL` を設定すると、

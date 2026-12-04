@@ -12,6 +12,7 @@ GCP では Cloud Run Job + Scheduler を使うので、どのジョブも既定�
 - replay        毎週 PANEL_WEEKDAY の REPLAY_TIME (JST)。保存した入力での再実行
 - screen_stage1 毎日 SCREEN_STAGE1_TIME (JST)。日本株 約 1000 銘柄の段 1 の点数を保存 (PROPOSAL-0020)
 - fundamentals  毎日 FUNDAMENTALS_TIME (JST)。段 1 の版 2 に使う決算の数字を EDINET から読む (PROPOSAL-0020 PR3)
+- screen_stage2 毎週 SCREEN_STAGE2_WEEKDAY の SCREEN_STAGE2_TIME (JST)。段 1 の上位と対照を軽い LLM で点数付け (PR4)
 
 日次ジョブは再起動をまたいで最終成功時刻を SCHEDULER_STATE_PATH に残し、止まっている間に
 過ぎた回は起動後すぐ 1 回実行する。失敗したら RETRY_DELAY 後にやり直す。
@@ -236,6 +237,12 @@ async def _fundamentals_job() -> None:
     logger.info("fundamentals job: %s", await run_nightly())
 
 
+async def _screen_stage2_job() -> None:
+    from agents.screening.llm_screen import run_stage2
+
+    logger.info("screen stage2 job: %s", await run_stage2())
+
+
 async def _backup_job() -> None:
     from services.backup import run_backup
 
@@ -311,6 +318,17 @@ def build_scheduler() -> Scheduler | None:
     if s.screen_fundamentals_enabled:
         # EDINET の取得に数十分かかるので DB のロックは取らない (書き込みは 1 通ずつの短いトランザクション)
         jobs.append(Job("fundamentals", _fundamentals_job, daily_at=parse_hhmm(s.fundamentals_time)))
+    if s.screen_stage2_enabled:
+        # 軽い LLM を 100 件ほど順に呼ぶので 1 時間近くかかる。DB の書き込みは最後の短いトランザクションだけ
+        jobs.append(
+            Job(
+                "screen_stage2",
+                _screen_stage2_job,
+                daily_at=parse_hhmm(s.screen_stage2_time),
+                weekday=s.screen_stage2_weekday,
+                ping=False,
+            )
+        )
     if s.health_check_enabled:
         jobs.append(
             Job("health", _make_health_job(ref, ping), interval=timedelta(seconds=s.health_check_interval_seconds))

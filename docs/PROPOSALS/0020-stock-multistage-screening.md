@@ -178,7 +178,7 @@ llm-eval
 |---|---|---|
 | `universe_members` | (`version`, `ticker`) | 月ごとのユニバース。市場区分、33 業種、平均売買代金 |
 | `screen_runs` | `id` | 段（1 / 2）、版、基準日、実行時刻、件数 |
-| `screen_scores` | (`run_id`, `ticker`) | 点数、順位、選ばれたか、対照か、因子の値（JSON）、段 2 の理由（1〜2 行） |
+| `screen_scores` | (`run_id`, `ticker`) | 点数、順位、選ばれたか、対照か、因子の値（JSON）、段 2 の理由（1〜2 行）。段 2 は元の段 1 の順位（`prev_rank`）と注意点（`risks`）も持つ（PR4、Alembic `0009_screen_stage2`。`screen_runs` には元の段 1 の回 `source_run_id` とモデル `model`） |
 | `fundamentals` | `doc_id`（`id` は通し番号） | EDINET の書類から取った数字（売上・営業利益・経常利益・純利益の当期と前年の同じ期間・前期 1 年分、自己資本、株数）と **提出日**。PR3、Alembic `0008_fundamentals` |
 | `edinet_index_days` | `day` | 書類一覧を取り終えた日（決算の数字の取り直しで、さかのぼる位置を覚える）。PR3 |
 
@@ -333,6 +333,8 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | `SCREEN_FUNDAMENTALS_ENABLED` | `false` | 段 1 の版 2（決算の因子を足す）と、毎晩の決算の数字の取り込み（PR3）|
 | `FUNDAMENTALS_TIME` / `FUNDAMENTALS_FROM` / `FUNDAMENTALS_INDEX_DAYS` / `FUNDAMENTALS_MAX_DOCS` | `02:30` / 空 / `60` / `1500` | 決算の数字の取り込みの時刻、書類一覧をさかのぼる最初の日（空なら 550 日前まで）、1 回に取る一覧の日数と書類の数 |
 | `SCREEN_STAGE2_ENABLED` / `SCREEN_STAGE2_MAX` | `false` / `120` | 段 2 と、週の上限件数 |
+| `SCREEN_STAGE2_CONTROLS` / `SCREEN_STAGE2_TOP` / `SCREEN_STAGE2_WEEKDAY` / `SCREEN_STAGE2_TIME` | `20` / `10` / `5`（土） / `06:00` | 段 2 の対照の数・印を付ける数・曜日と時刻（PR4） |
+| `SCREEN_STAGE2_MODEL` / `SCREEN_STAGE2_GATEWAY_MODEL` / `SCREEN_LLM_GATEWAY_KEY` | `claude-haiku-5-5` / `stock-screen` / 空 | 段 2 のモデル（CLI のモデル ID と gateway の別名）と、予算を分けたキー（空ならパネルのキー）（PR4） |
 | `SCREEN_STAGE3_ENABLED` / `SCREEN_STAGE3_TOP` / `SCREEN_STAGE3_CONTROLS` | `false` / `10` / `5` | 段 3 |
 | `SHORT_VERDICT_ENABLED` | `false` | レポートに 5 営業日の判断も書かせる（プロンプトの版が変わる） |
 | `BACKFILL_FROM` / `BACKFILL_MAX` | 空 / `0` | 学習の締め切りより後の期間の分析の開始日と件数の上限。CLI（`llm-eval backfill`）から流す。llm-eval の設定 |
@@ -416,6 +418,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 2026-12-02 | PR2 | 5 営業日の判断（A1、`SHORT_VERDICT_ENABLED`）、5 営業日の採点（`outcomes_short`）、個別部分（B1、`outcomes_resid`。業種と段 1 の値動きの因子を、その基準日の約 1000 銘柄の横断面の回帰で除く。割安さ・規模は PR3 の決算の因子で足す）、候補の中での比較（B2、`llm-eval fast-summary`）、`as_of` の分析と `llm-eval backfill`（D。計画・締め切りの確認・分析を 1 つのコマンドで、`BACKFILL_MAX` 件まで）。Alembic は `0007_report_short_verdict`。前向きの分析と backfill は、週次まとめ・`summary` でも分ける。実データで 1 件（8750.T、基準日 2026-08-07）を流し、取り込み・21 日・5 日・個別部分の採点まで通した |
 | 2026-12-03 | PR3 | 段 1 の版 2（`s1-v2`）: EDINET の決算の数字（有報・半期・第 2 四半期報告書を XBRL の CSV で読む。提出日の翌日から使う）と、割安さ（`earnings_yield`・`book_yield`）・質（`roe`・`margin_change`）・業績の変化（`profit_growth`）の因子、規模（`log_mcap`。点数には入れず、個別部分の回帰に使う）。Alembic `0008_fundamentals`、毎晩の取り込み（書類一覧を少しずつさかのぼる）、`GET /internal/fundamentals`、`backtest-screen --version s1-v2`。会社予想の修正は EDINET にないので入れていない。過去の検証は、EDINET の取得の重さから、2020-12〜2026-09 にユニバースに入った 2,486 銘柄のうち無作為の 1,000 銘柄（書類 12,533 通）で行い、版 1 も同じ銘柄で比べた（71 か月、生き残りの偏りあり）。IC は版 2 で 0.079（95% 区間 0.055〜0.102）、版 1 で 0.074。月ごとの差は +0.004（−0.007〜+0.015）で、偶然と区別できない。上位 10% の超過は月 +0.58%（版 1 は +0.21%）、上位 100 の TOPIX 比は月 +0.17%（版 1 は −0.16%。差は +0.33%、0.01〜0.65%）。因子ごとの IC は PBR の逆数 0.118・PER の逆数 0.101 と高いが、ROE・利益率の変化・利益の伸びは 0 前後で、等しい重みで薄まっている。重みは固定（学習しない）ので、ウォークフォワードの代わりに期間の前半・後半を分けて見た（前半 0.068、後半 0.089） |
 | 2026-12-05 | PR3 の修正 | 版 2 で決算の数字のない銘柄が、値動きの因子だけの平均で上位に浮く問題を直した。決算の 5 因子は、値がなければ業種の中の中立の順位（0.5）で埋めてから平均する（点数を付けるかどうかは埋める前の因子の数で決める）。値のそろった銘柄の点数は変わらないので、版は `s1-v2` のまま（版 2 は既定で無効で、本番ではまだ有効にしていない）。銘柄ごとの値のあった因子の数を、段 1 の点数の `factors` に `n_factors` として残す。PR3 の過去の検証の数字は埋める前のもの |
+| 2026-12-05 | PR4 | 段 2（`s2-v1`）: 毎週土曜 06:00 に、直近の段 1 の回の上位 100 と、選ばれなかった銘柄（101 位以下）から基準日で種を決めたランダムな対照 20 を、軽いモデル（gateway の別名 `stock-screen` → Claude Haiku 5.5、専用のキー `stock-analysis-screen` は `make screen-key`）で点数付けし、上位 10（同じ業種は 3 まで）に印を付ける。入力は段 1 の因子の値・直近の決算の数字・直近の有報の「事業等のリスク」「経営者による分析」の抜粋（各 2,500 字まで。PR3 の取り込みで cache した CSV の zip から読む。`edinet-client` に `parse_text_sections`）。段 1 の順位と対照かどうかはモデルに見せない（段 1 に引きずられないように）。印を付けるのは段 1 の上位からだけで、対照は採点のためだけに使う。Alembic `0009_screen_stage2`（`screen_runs.source_run_id`・`model`、`screen_scores.prev_rank`・`risks` を足すだけ）。llm-eval は段 2 の回を基準日の曜日によらず採点し、`screen_stats.detail.stage2` に段 1 の上位・対照の群の中の IC（`ic_within`）、同じ候補での段 1 の点数の IC、段 2 の上位 10 と段 1 の順位だけで選んだ 10 の超過の差（`lift`）、上位と対照の差を残す。`screen-summary` は段ごとに分けた。週次まとめへの段ごとの上乗せは PR5。実データ（2026-12-03 の段 1、候補 25 = 上位 20 + 対照 5）で 25 件を流し、約 1.5 分・0.05 USD（120 件なら週 0.25 USD ほど）。提案からの変更: 別名とキーの名前は提案どおり。`SCREEN_STAGE2_CONTROLS` / `SCREEN_STAGE2_TOP` / `SCREEN_STAGE2_WEEKDAY` / `SCREEN_STAGE2_TIME` / `SCREEN_STAGE2_MODEL` / `SCREEN_STAGE2_GATEWAY_MODEL` / `SCREEN_LLM_GATEWAY_KEY` を足した。点数は 0.1 刻みで頼む（試しに刻みを指定しないと 0.5 などに固まり、同点が多かった） |
 
 ### 実装の順番
 

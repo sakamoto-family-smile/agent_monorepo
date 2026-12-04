@@ -14,10 +14,10 @@ DECILE = 0.1
 MIN_NAMES = 30
 
 
-def rank_ic(score: pd.Series, ret: pd.Series) -> float | None:
+def rank_ic(score: pd.Series, ret: pd.Series, min_names: int = MIN_NAMES) -> float | None:
     """点数とリターンの順位相関 (Spearman)。scipy を入れないので、順位を取ってから相関を取る。"""
     df = pd.concat({"s": score, "r": ret}, axis=1).dropna()
-    if len(df) < MIN_NAMES or df["s"].nunique() < 2 or df["r"].nunique() < 2:
+    if len(df) < min_names or df["s"].nunique() < 2 or df["r"].nunique() < 2:
         return None
     return float(np.corrcoef(df["s"].rank(), df["r"].rank())[0, 1])
 
@@ -72,3 +72,68 @@ def hac_mean(values: Sequence[float | None], lags: int) -> dict:
         "ci95": [mean - 1.96 * se, mean + 1.96 * se],
         "t": mean / se if se > 0 else None,
     }
+
+
+# 段 2 の群 (段 1 の上位・対照) の中の IC に要る銘柄数 (対照は 20 銘柄ほどしかない)
+MIN_GROUP_NAMES = 10
+# 段 2 の上位 10 と同じく、比べる段 1 の上位も同じ業種を 3 銘柄まで
+STAGE2_PER_SECTOR = 3
+
+
+def _top_by(score: pd.Series, sectors: pd.Series, n: int, per_sector: int) -> list[str]:
+    picked: list[str] = []
+    counts: dict[str, int] = {}
+    for t in score.dropna().sort_values(ascending=False, kind="stable").index:
+        sector = str(sectors.get(t) or "不明")
+        if counts.get(sector, 0) >= per_sector:
+            continue
+        picked.append(t)
+        counts[sector] = counts.get(sector, 0) + 1
+        if len(picked) >= n:
+            break
+    return picked
+
+
+def _mean(x: pd.Series) -> float | None:
+    return float(x.mean()) if len(x) else None
+
+
+def stage2_lift(snaps: pd.DataFrame, excess: pd.Series) -> dict:
+    """段 2 が段 1 に上乗せしているか (PROPOSAL-0020 §4.4)。``snaps`` は銘柄が index で、
+    ``score``・``selected``・``control``・``sector33``・``stage1_score`` の列を持つ。
+
+    - ``ic_top`` / ``ic_control``: 段 1 の上位・対照の群の中での段 2 の点数の IC。``ic_within`` は件数の重みの平均
+      (段 1 の順位で層に分けた中の IC。段 1 の点数で説明できる分を除いた上乗せの目安)
+    - ``stage1_ic``: 同じ候補での段 1 の点数の IC (比べる相手)
+    - ``picked_excess`` / ``stage1_pick_excess``: 段 2 の上位と、段 1 の順位だけで同じ数を選んだ場合の超過 (候補の平均との差)。
+      ``lift`` はその差
+    - ``control_gap``: 段 1 の上位の群 − 対照の群 (段 1 の効き)
+    """
+    df = snaps.join(excess.rename("x"), how="inner")
+    df = df[df["x"].notna()]
+    if df.empty:
+        return {}
+    control = df["control"].astype(bool)
+    top, ctrl = df[~control], df[control]
+    out: dict = {
+        "n_top": len(top),
+        "n_control": len(ctrl),
+        "ic_top": rank_ic(top["score"], top["x"], MIN_GROUP_NAMES),
+        "ic_control": rank_ic(ctrl["score"], ctrl["x"], MIN_GROUP_NAMES),
+        "stage1_ic": rank_ic(df["stage1_score"], df["x"], MIN_GROUP_NAMES),
+    }
+    parts = [(v, n) for v, n in ((out["ic_top"], len(top)), (out["ic_control"], len(ctrl))) if v is not None]
+    out["ic_within"] = sum(v * n for v, n in parts) / sum(n for _, n in parts) if parts else None
+    mean = float(df["x"].mean())
+    picked = df[df["selected"].astype(bool)]
+    out["picked_excess"] = None if picked.empty else float(picked["x"].mean()) - mean
+    base = _top_by(top["stage1_score"], top["sector33"], len(picked), STAGE2_PER_SECTOR) if len(picked) else []
+    out["stage1_pick_excess"] = float(df.loc[base, "x"].mean()) - mean if base else None
+    out["lift"] = (
+        out["picked_excess"] - out["stage1_pick_excess"]
+        if out["picked_excess"] is not None and out["stage1_pick_excess"] is not None
+        else None
+    )
+    t, c = _mean(top["x"]), _mean(ctrl["x"])
+    out["control_gap"] = t - c if t is not None and c is not None else None
+    return out
