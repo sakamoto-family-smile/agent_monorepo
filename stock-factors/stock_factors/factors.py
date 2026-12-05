@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import numpy as np
 import pandas as pd
 
@@ -33,6 +35,8 @@ MIN_OBSERVED = 230
 FILL_LIMIT = 5
 # 点数に要る因子の数
 MIN_FACTORS = 3
+# ``score_factors`` の ``neutral`` の因子で、値がないときに使う順位 (業種の真ん中)
+NEUTRAL_RANK = 0.5
 # 業種の銘柄がこれより少なければ、その業種どうしをまとめて順位を付ける
 MIN_SECTOR_SIZE = 5
 # 前後 11 日の中央値からこれ以上離れた終値は、取得元の誤り (分割の調整漏れなど) として除く
@@ -88,18 +92,30 @@ def _groups(index: pd.Index, sectors: pd.Series) -> pd.Series:
     return groups.where(sizes >= MIN_SECTOR_SIZE, "_small")
 
 
-def score_factors(factors: pd.DataFrame, sectors: pd.Series) -> pd.DataFrame:
+def score_factors(
+    factors: pd.DataFrame, sectors: pd.Series, neutral: Iterable[str] = ()
+) -> pd.DataFrame:
     """因子を業種の中で 0〜1 の順位にし、等しい重みで平均して ``score`` にする。
 
-    返す DataFrame は各因子の順位 (列名は因子名) と ``score``・``rank`` (1 が最上位) を持つ。
-    因子が ``MIN_FACTORS`` 個そろわない銘柄は点数なし (NaN)。
+    返す DataFrame は各因子の順位 (列名は因子名) と ``score``・``rank`` (1 が最上位)・``n_factors``
+    (値のあった因子の数) を持つ。因子が ``MIN_FACTORS`` 個そろわない銘柄は点数なし (NaN)。
+
+    ``neutral`` に挙げた因子は、値がなければ中立の順位 ``NEUTRAL_RANK`` で埋めてから平均する
+    (版 2 の決算の因子。決算の数字のない銘柄が値動きの因子だけの平均で上位に浮かないように)。
+    埋めるかどうかは点数を付けられるかに関係しない (そろっているかは埋める前の数で決める)。
+    値のそろった銘柄の順位と点数は、埋めても変わらない。
     """
     ranks = factors.groupby(_groups(factors.index, sectors)).rank(pct=True)
-    enough = ranks.notna().sum(axis=1) >= MIN_FACTORS
+    n_factors = ranks.notna().sum(axis=1)
+    enough = n_factors >= MIN_FACTORS
+    cols = [c for c in neutral if c in ranks.columns]
+    if cols:
+        ranks[cols] = ranks[cols].fillna(NEUTRAL_RANK)
     score = ranks.mean(axis=1, skipna=True).where(enough)
     out = ranks.copy()
     out["score"] = score
     out["rank"] = score.rank(ascending=False, method="first")
+    out["n_factors"] = n_factors
     return out
 
 

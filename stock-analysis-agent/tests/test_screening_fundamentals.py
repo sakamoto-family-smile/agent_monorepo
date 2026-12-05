@@ -244,7 +244,7 @@ async def test_stage1_v2_adds_fundamental_factors(db, monkeypatch):
     runs = await screening_repo.list_runs_for_eval()
     assert runs[0]["version"] == "s1-v2"
     scores = {s["ticker"]: s for s in runs[0]["scores"]}
-    assert set(scores["1039.T"]["factors"]) == {*FACTOR_NAMES_V2, SIZE}
+    assert set(scores["1039.T"]["factors"]) == {*FACTOR_NAMES_V2, SIZE, "n_factors"}
     assert scores["1039.T"]["factors"]["earnings_yield"] > 0
     assert scores["1039.T"]["factors"][SIZE] is not None
     assert scores["1038.T"]["factors"]["earnings_yield"] is None

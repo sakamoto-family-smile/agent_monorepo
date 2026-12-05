@@ -140,3 +140,42 @@ def test_v2_factor_names_extend_v1_and_score_with_equal_weights() -> None:
     )
     scored = score_factors(factors, pd.Series({"A": "x", "B": "x", "C": "x"}))
     assert scored["rank"].to_dict() == {"C": 1, "B": 2, "A": 3}
+
+
+def _v2_frame() -> tuple[pd.DataFrame, pd.Series]:
+    # 6 銘柄、同じ業種。FULL1〜FULL5 はすべての因子があり、NOFUND は決算の因子がない
+    rng = np.random.default_rng(0)
+    index = ["FULL1", "FULL2", "FULL3", "FULL4", "FULL5", "NOFUND"]
+    factors = pd.DataFrame(rng.normal(size=(6, 10)), index=index, columns=list(FACTOR_NAMES_V2))
+    # NOFUND は値動きの因子がどれも 1 位
+    factors.loc["NOFUND", list(FACTOR_NAMES)] = 10.0
+    factors.loc["NOFUND", list(FUNDAMENTAL_FACTORS)] = np.nan
+    return factors, pd.Series({t: "x" for t in index})
+
+
+def test_v2_missing_fundamentals_are_filled_with_neutral_rank() -> None:
+    factors, sectors = _v2_frame()
+    scored = score_factors(factors, sectors, neutral=FUNDAMENTAL_FACTORS)
+    # 値動きの 5 因子が 1.0、決算の 5 因子が中立の 0.5 で、平均は 0.75
+    assert scored.loc["NOFUND", "score"] == pytest.approx(0.75)
+    assert scored.loc["NOFUND", list(FUNDAMENTAL_FACTORS)].eq(0.5).all()
+    assert scored.loc["NOFUND", "n_factors"] == len(FACTOR_NAMES)
+    assert scored.loc["FULL1", "n_factors"] == len(FACTOR_NAMES_V2)
+
+
+def test_v2_fill_does_not_change_scores_of_stocks_with_full_data() -> None:
+    factors, sectors = _v2_frame()
+    filled = score_factors(factors, sectors, neutral=FUNDAMENTAL_FACTORS)
+    plain = score_factors(factors, sectors)
+    full = ["FULL1", "FULL2", "FULL3", "FULL4", "FULL5"]
+    pd.testing.assert_series_equal(filled.loc[full, "score"], plain.loc[full, "score"])
+    # 埋めないと値動きだけの平均 1.0 になって 1 位に浮く
+    assert plain.loc["NOFUND", "rank"] == 1
+
+
+def test_neutral_fill_does_not_rescue_stocks_without_enough_price_factors() -> None:
+    factors, sectors = _v2_frame()
+    factors.loc["NOFUND", list(FACTOR_NAMES)[:3]] = np.nan
+    scored = score_factors(factors, sectors, neutral=FUNDAMENTAL_FACTORS)
+    assert math.isnan(scored.loc["NOFUND", "score"])
+    assert scored.loc["NOFUND", "n_factors"] == 2
