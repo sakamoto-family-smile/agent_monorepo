@@ -30,11 +30,18 @@ from llm_eval.ingest import get_state, set_state
 from llm_eval.prices import TOPIX
 from llm_eval.screen_db import (
     screen_outcomes,
+    screen_run_info,
     screen_runs,
     screen_snapshots,
     screen_stats,
 )
-from llm_eval.screen_metrics import cross_section, hac_mean, rank_ic, stage2_lift
+from llm_eval.screen_metrics import (
+    cross_section,
+    hac_mean,
+    rank_ic,
+    stage2_lift,
+    stage3_lift,
+)
 
 log = logging.getLogger(__name__)
 
@@ -48,8 +55,14 @@ FILL_LIMIT = 3
 # 因子ごとの IC に要る銘柄数。段 2 は候補が 120 銘柄ほどなので少し下げる
 MIN_FACTOR_NAMES = 30
 STAGE2_MIN_NAMES = 20
+# 段 3 は 15 銘柄ほど
+STAGE3_MIN_NAMES = 10
+# 因子ではない factors の項目 (版 2 の値のあった因子の数、段 3 のレポートの ID)
+NON_FACTOR_KEYS = {"n_factors", "report_id"}
 # 段 2 の週ごとの上乗せの指標 (screen_stats.detail の stage2)
 STAGE2_KEYS = ("ic_within", "ic_top", "ic_control", "stage1_ic", "picked_excess", "stage1_pick_excess", "lift", "control_gap")
+# 段 3 の週ごとの上乗せの指標 (screen_stats.detail の stage3)
+STAGE3_KEYS = ("ic_all", "b3_ic", "stage2_ic", "picked_excess", "stage2_excess", "lift", "control_gap", "stance_gap")
 
 Fetch = Callable[..., tuple[pd.DataFrame, pd.DataFrame]]
 
@@ -127,6 +140,14 @@ def _store_run(engine: Engine, run: dict[str, Any]) -> None:
         ]
         if rows:
             conn.execute(insert(screen_snapshots), rows)
+        conn.execute(
+            insert(screen_run_info).values(
+                run_id=run["id"],
+                created_at=str(run["created_at"]) if run.get("created_at") else None,
+                source_run_id=run.get("source_run_id"),
+                model=run.get("model"),
+            )
+        )
 
 
 def _close_on(close: pd.DataFrame, day: date) -> pd.Series | None:
@@ -167,11 +188,15 @@ def score_run(engine: Engine, run: dict[str, Any], fetch: Fetch = download_bars)
     factors = snaps["factors"].dropna().map(json.loads)
     if len(factors):
         f = pd.DataFrame(list(factors), index=factors.index)
-        min_names = STAGE2_MIN_NAMES if run["stage"] >= 2 else MIN_FACTOR_NAMES
-        # n_factors (版 2 の値のあった因子の数) は因子ではないので除く
-        factor_ic = {name: rank_ic(f[name], excess, min_names) for name in f.columns if name != "n_factors"}
+        min_names = {1: MIN_FACTOR_NAMES, 2: STAGE2_MIN_NAMES}.get(run["stage"], STAGE3_MIN_NAMES)
+        factor_ic = {name: rank_ic(f[name], excess, min_names) for name in f.columns if name not in NON_FACTOR_KEYS}
     detail: dict[str, Any] = {"factor_ic": factor_ic}
-    if run["stage"] >= 2:
+    if run["stage"] >= 3:
+        extra = pd.DataFrame(list(factors), index=factors.index) if len(factors) else pd.DataFrame(index=snaps.index)
+        cols = [c for c in ("stage2_score", "b3_score") if c in extra.columns]
+        frame = snaps[["score", "control"]].join(extra[cols].apply(pd.to_numeric, errors="coerce"))
+        detail["stage3"] = stage3_lift(frame, excess)
+    elif run["stage"] == 2:
         s1 = pd.to_numeric(factors.map(lambda d: d.get("stage1_score")), errors="coerce").reindex(snaps.index)
         detail["stage2"] = stage2_lift(snaps.assign(stage1_score=s1)[["score", "selected", "control", "sector33", "stage1_score"]], excess)
     now = datetime.now(UTC)
@@ -227,7 +252,7 @@ def score_due(engine: Engine, today: date, fetch: Fetch = download_bars) -> dict
 
 
 def summary(engine: Engine, version: str | None = None, stage: int | None = None) -> dict[str, Any]:
-    """採点した週の回の指標を、重なりを見込んだ信頼区間つきでまとめる。段 2 は段 1 への上乗せも出す。"""
+    """採点した週の回の指標を、重なりを見込んだ信頼区間つきでまとめる。段 2・3 は前の段への上乗せも出す。"""
     q = select(screen_stats).order_by(screen_stats.c.base_date)
     if version:
         q = q.where(screen_stats.c.version == version)
@@ -243,14 +268,15 @@ def summary(engine: Engine, version: str | None = None, stage: int | None = None
         out[key] = hac_mean([r[key] for r in rows], OVERLAP_LAGS)
     ics = [r["ic"] for r in rows if r["ic"] is not None]
     out["ic_positive_share"] = sum(1 for v in ics if v > 0) / len(ics) if ics else None
-    lifts = [(json.loads(r["detail"]) if r["detail"] else {}).get("stage2") for r in rows]
-    if any(lifts):
-        out["stage2"] = {k: hac_mean([(d or {}).get(k) for d in lifts], OVERLAP_LAGS) for k in STAGE2_KEYS}
+    for stage_key, keys in (("stage2", STAGE2_KEYS), ("stage3", STAGE3_KEYS)):
+        lifts = [(json.loads(r["detail"]) if r["detail"] else {}).get(stage_key) for r in rows]
+        if any(lifts):
+            out[stage_key] = {k: hac_mean([(d or {}).get(k) for d in lifts], OVERLAP_LAGS) for k in keys}
     return out
 
 
 def summary_by_stage(engine: Engine) -> dict[str, Any]:
-    """段ごとのまとめ (段 1 と段 2 を混ぜない)。"""
+    """段ごとのまとめ (段を混ぜない)。"""
     with engine.connect() as conn:
         stages = sorted({r[0] for r in conn.execute(select(screen_stats.c.stage).distinct())})
     return {f"stage{s}": summary(engine, stage=s) for s in stages}

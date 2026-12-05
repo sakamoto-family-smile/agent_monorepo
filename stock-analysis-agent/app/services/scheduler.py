@@ -13,6 +13,7 @@ GCP では Cloud Run Job + Scheduler を使うので、どのジョブも既定�
 - screen_stage1 毎日 SCREEN_STAGE1_TIME (JST)。日本株 約 1000 銘柄の段 1 の点数を保存 (PROPOSAL-0020)
 - fundamentals  毎日 FUNDAMENTALS_TIME (JST)。段 1 の版 2 に使う決算の数字を EDINET から読む (PROPOSAL-0020 PR3)
 - screen_stage2 毎週 SCREEN_STAGE2_WEEKDAY の SCREEN_STAGE2_TIME (JST)。段 1 の上位と対照を軽い LLM で点数付け (PR4)
+- screen_stage3 毎週 SCREEN_STAGE3_WEEKDAY の SCREEN_STAGE3_TIME (JST)。段 2 の上位と対照を詳細レポートで分析 (PR5)
 
 日次ジョブは再起動をまたいで最終成功時刻を SCHEDULER_STATE_PATH に残し、止まっている間に
 過ぎた回は起動後すぐ 1 回実行する。失敗したら RETRY_DELAY 後にやり直す。
@@ -243,6 +244,12 @@ async def _screen_stage2_job() -> None:
     logger.info("screen stage2 job: %s", await run_stage2())
 
 
+async def _screen_stage3_job() -> None:
+    from agents.screening.stage3 import run_stage3
+
+    logger.info("screen stage3 job: %s", await run_stage3())
+
+
 async def _backup_job() -> None:
     from services.backup import run_backup
 
@@ -326,6 +333,17 @@ def build_scheduler() -> Scheduler | None:
                 _screen_stage2_job,
                 daily_at=parse_hhmm(s.screen_stage2_time),
                 weekday=s.screen_stage2_weekday,
+                ping=False,
+            )
+        )
+    if s.screen_stage3_enabled:
+        # 詳細レポートを 15 件ほど順に流すので 1 時間を超える。固定パネル・再実行とは同じロックで重ならない
+        jobs.append(
+            Job(
+                "screen_stage3",
+                _screen_stage3_job,
+                daily_at=parse_hhmm(s.screen_stage3_time),
+                weekday=s.screen_stage3_weekday,
                 ping=False,
             )
         )

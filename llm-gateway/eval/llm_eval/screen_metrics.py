@@ -137,3 +137,43 @@ def stage2_lift(snaps: pd.DataFrame, excess: pd.Series) -> dict:
     t, c = _mean(top["x"]), _mean(ctrl["x"])
     out["control_gap"] = t - c if t is not None and c is not None else None
     return out
+
+
+def stage3_lift(snaps: pd.DataFrame, excess: pd.Series) -> dict:
+    """段 3 の詳細レポートが段 2 に上乗せしているか (PROPOSAL-0020 §4.4)。``snaps`` は銘柄が index で、
+    ``score`` (判断の点数。強気 +1・中立 0・弱気 −1 に確信度の重み)・``control`` と、あれば ``stage2_score``・``b3_score`` の列を持つ。
+
+    - ``ic_all``: 15 件全体での判断の点数の IC。``b3_ic``: 候補の順位付け (B3) の IC。``stage2_ic``: 同じ候補での段 2 の点数の IC
+    - ``picked_excess``: 段 2 の上位を 0019 の long_only の決まり (強気だけを確信度の重みで買い、残りは TOPIX) で持った超過。
+      ``stage2_excess`` は段 2 の上位をそのまま等しい重みで買った超過。``lift`` はその差
+    - ``control_gap``: 段 2 の上位 − 対照 (段 2 の効き)。``stance_gap``: 強気 − 弱気 (15 件全体)
+    """
+    df = snaps.join(excess.rename("x"), how="inner")
+    df = df[df["x"].notna()]
+    if df.empty:
+        return {}
+    control = df["control"].astype(bool)
+    top, ctrl = df[~control], df[control]
+
+    def _ic(column: str) -> float | None:
+        return rank_ic(df[column], df["x"], MIN_GROUP_NAMES) if column in df.columns else None
+
+    out: dict = {
+        "n_top": len(top),
+        "n_control": len(ctrl),
+        "ic_all": _ic("score"),
+        "b3_ic": _ic("b3_score"),
+        "stage2_ic": _ic("stage2_score"),
+    }
+    if len(top):
+        weight = top["score"].fillna(0.0).clip(lower=0.0)
+        out["picked_excess"] = float((weight * top["x"]).mean())
+        out["stage2_excess"] = float(top["x"].mean())
+        out["lift"] = out["picked_excess"] - out["stage2_excess"]
+    else:
+        out.update(picked_excess=None, stage2_excess=None, lift=None)
+    t, c = _mean(top["x"]), _mean(ctrl["x"])
+    out["control_gap"] = t - c if t is not None and c is not None else None
+    bull, bear = _mean(df.loc[df["score"] > 0, "x"]), _mean(df.loc[df["score"] < 0, "x"])
+    out["stance_gap"] = bull - bear if bull is not None and bear is not None else None
+    return out

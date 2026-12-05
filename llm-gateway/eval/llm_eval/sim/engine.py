@@ -41,6 +41,9 @@ FILL_LIMIT = 3
 BULLISH, NEUTRAL, BEARISH = "bullish", "neutral", "bearish"
 STANCE_SIGN = {BULLISH: 1, NEUTRAL: 0, BEARISH: -1}
 
+# 組 (同じ日に約定する分析) ごとに元本の 1/4 を割り当てる範囲。利用者の分析は 1 件ごとに一定額
+COHORT_SCOPES = ("panel", "funnel", "screen_s1", "screen_s2")
+
 # Bars: 銘柄 → DataFrame (列 open / close、index は date の昇順)
 Bars = dict[str, pd.DataFrame]
 
@@ -52,7 +55,7 @@ class Signal:
     created_at: datetime  # タイムゾーンつき
     stance: str
     confidence: str | None
-    scope: str  # panel / user
+    scope: str  # panel / user / funnel / screen_s1 / screen_s2
     base_date: date | None = None
     end_date: date | None = None
 
@@ -226,8 +229,8 @@ def execute(signals: Sequence[Signal], bars: Bars, as_of: date) -> tuple[list[Ex
 
 
 def slots_for(executions: Sequence[Execution], scope: str, capital: float, notional: float) -> dict[int, float]:
-    """分析ごとの枠 (円)。パネルは組の資金 (元本の 1/4) を組の銘柄数で割る。利用者は 1 件ごとに一定額。"""
-    if scope != "panel":
+    """分析ごとの枠 (円)。パネルなどは組の資金 (元本の 1/4) を組の銘柄数で割る。利用者は 1 件ごとに一定額。"""
+    if scope not in COHORT_SCOPES:
         return {e.signal.report_id: notional for e in executions}
     sizes: dict[date, int] = defaultdict(int)
     for e in executions:

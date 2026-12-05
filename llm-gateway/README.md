@@ -107,10 +107,11 @@ make up                                                              # llm-eval 
 make eval-summary                                                    # 採点済みの件数と的中率 (95% 信頼区間つき)
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm -e EVAL_NOTIFY_ENABLED=false llm-eval weekly  # 週次まとめを送らずに表示する
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval calibrate-k  # k を決め直す
-docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval screen-summary  # 段 1 の週ごとの IC などのまとめ
+docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval screen-summary  # 段ごとの週の IC などのまとめ (段 2・3 は前の段への上乗せも)
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval backtest-screen --years 10 --out /data/backtest-screen.json  # 初回は日足の取得に 10〜20 分
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval backtest-screen --version s1-v2 --fundamentals-only --years 5  # 決算の因子を足した版
 docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval sim --since 2026-09-01  # 登録前の分析も含めた参考の計算 (保存しない)
+docker compose --env-file config/gateway.env --env-file config/langfuse.env run --rm llm-eval funnel-summary  # 段ごとの上乗せ (常に有効な区間と、負けていないか)
 ```
 
 テスト: `cd eval && uv sync --dev && uv run pytest`。worktree で build するときは `LLM_EVAL_TAG` で別のタグにする。

@@ -340,6 +340,35 @@ async def list_reports_for_eval(since_id: int = 0, limit: int = 100) -> List[Dic
     return out
 
 
+async def list_reports_by_tag(panel_version: str) -> List[Dict]:
+    """``panel_version`` の印 (段 3 の回など) が付いたレポートを、銘柄ごとに最新の 1 件ずつ返す。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (
+            await session.scalars(
+                select(Report).where(Report.panel_version == panel_version).order_by(Report.id)
+            )
+        ).all()
+    latest: Dict[str, Report] = {}
+    for r in rows:
+        latest[r.ticker] = r
+    out: List[Dict] = []
+    for r in latest.values():
+        data = _json_or_none(r.report_data) or {}
+        out.append(
+            {
+                "id": r.id,
+                "ticker": r.ticker,
+                "company_name": r.company_name,
+                "run_kind": r.run_kind,
+                "stance": r.stance,
+                "confidence": r.confidence,
+                "report_text": data.get("report_text") if isinstance(data, dict) else None,
+            }
+        )
+    return out
+
+
 # ---------------------------------------------------------------------------
 # watchlist (ユーザー別マイリスト, PROPOSAL-0012)
 # ---------------------------------------------------------------------------

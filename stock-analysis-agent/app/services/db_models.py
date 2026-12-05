@@ -74,7 +74,7 @@ class Report(Base):
     # ── 評価のメタ情報 (PROPOSAL-0018)。0005 より前のレポートは run_kind=user、他は空 ──
     run_kind: Mapped[str] = mapped_column(
         String, nullable=False, server_default=text("'user'"), index=True
-    )  # user / panel / replay / backfill
+    )  # user / panel / replay / backfill / funnel / funnel_control
     panel_version: Mapped[str | None] = mapped_column(String, nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)  # プロンプト一式のハッシュ
     code_version: Mapped[str | None] = mapped_column(String, nullable=True)  # イメージの git SHA
@@ -179,7 +179,7 @@ class ScreenRun(Base):
     __tablename__ = "screen_runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    stage: Mapped[int] = mapped_column(Integer, nullable=False)  # 1 / 2
+    stage: Mapped[int] = mapped_column(Integer, nullable=False)  # 1 / 2 / 3
     version: Mapped[str] = mapped_column(String, nullable=False)  # 因子・重みの版 (例 s1-v1)
     base_date: Mapped[str] = mapped_column(String, nullable=False)  # 価格の最終日 YYYY-MM-DD
     universe_version: Mapped[str] = mapped_column(String, nullable=False)

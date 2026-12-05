@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import and_, delete, insert, select
 from sqlalchemy.engine import Engine
 
-from llm_eval import drift, metrics
+from llm_eval import drift, funnel, metrics
 from llm_eval.checks import JST, parse_created_at, problems
 from llm_eval.db import (
     disturbances,
@@ -39,6 +39,8 @@ SOURCE_FAILURE_ALERT = 0.2
 MIN_SOURCE_N = 5
 BAND_TARGET_80 = 0.8
 SCOPES = ("user", "panel")  # 再実行 (replay) は同じ入力の比較用なので割合の検査に混ぜない
+# 前向きの分析 (データ源の失敗・PSI の対象)。段 3 (funnel) は選ぶ銘柄が週ごとに変わるので、判断の割合の検査には入れない
+FORWARD_KINDS = ("user", "panel", "funnel", "funnel_control")
 CONFIDENCES = ("high", "medium", "low")
 STANCE_JA = {"bullish": "強気", "neutral": "中立", "bearish": "弱気"}
 CONFIDENCE_JA = {"high": "高", "medium": "中", "low": "低"}
@@ -46,7 +48,10 @@ CAUSE_JA = {
     "market": "相場", "sector": "業種", "earnings": "決算", "corporate_action": "分割・配当",
     "news": "個別ニュース", "unknown": "不明",
 }
-SCOPE_JA = {"user": "利用者", "panel": "パネル", "replay": "再実行", "all": "全体"}
+SCOPE_JA = {
+    "user": "利用者", "panel": "パネル", "replay": "再実行", "funnel": "段 3", "funnel_control": "段 3 の対照",
+    "all": "全体",
+}
 NEWS_TOOL_PREFIX = "mcp__brave-search"
 # PSI で見る数値 (input_status の項目、または snapshot の列)
 PSI_FIELDS = {
@@ -57,6 +62,8 @@ PSI_FIELDS = {
 }
 
 Enqueue = Callable[[dict[str, Any], str], bool]
+# 週次まとめの件数の行に、あるときだけ出す種類
+OPTIONAL_KINDS = ("replay", "funnel", "funnel_control")
 
 
 @dataclass(frozen=True)
@@ -180,7 +187,7 @@ def mix_checks(
 
 
 def psi_checks(snaps: list[dict[str, Any]], recent_start: date) -> list[CheckRow]:
-    group = [s for s in snaps if s["run_kind"] in SCOPES]
+    group = [s for s in snaps if s["run_kind"] in FORWARD_KINDS]
     out = []
     for field in PSI_FIELDS:
         recent = [_numeric(s, field) for s in group if s["day"] > recent_start]
@@ -232,7 +239,7 @@ def accuracy_checks(scored: list[dict[str, Any]]) -> list[CheckRow]:
 
 def source_failure_checks(snaps: list[dict[str, Any]]) -> list[CheckRow]:
     """直近 7 日の EDINET の取得失敗と、ニュース検索の失敗の割合。"""
-    group = [s for s in snaps if s["run_kind"] in SCOPES]
+    group = [s for s in snaps if s["run_kind"] in FORWARD_KINDS]
     out = []
     for source in ("edinet", "news"):
         flags = [_source_failed(s["input_status"], source) for s in group]
@@ -383,12 +390,13 @@ def build_summary(
     version_changes: list[dict[str, Any]],
     problem_count: int,
     replay: CheckRow | None = None,
+    funnel_lines: list[str] | None = None,
 ) -> str:
     kinds = drift.counts([s["run_kind"] for s in week_snaps])
     lines = [
         f"[株価分析の評価] 週次まとめ {start:%m/%d}〜{end:%m/%d}",
-        "分析: " + " / ".join(f"{SCOPE_JA.get(k, k)} {kinds.get(k, 0)} 件" for k in ("user", "panel", "replay")
-                              if kinds.get(k) or k != "replay"),
+        "分析: " + " / ".join(f"{SCOPE_JA.get(k, k)} {kinds.get(k, 0)} 件" for k in ("user", "panel", *OPTIONAL_KINDS)
+                              if kinds.get(k) or k not in OPTIONAL_KINDS),
         f"採点: 今週 {len(week_scored)} 件（直近 {ACCURACY_WEEKS} 週 {len(window_scored)} 件）",
         f"■ 直近 {ACCURACY_WEEKS} 週の精度（95% 区間）",
         _hit_line("方向（TOPIX 比）", window_scored, "hit_rel"),
@@ -423,6 +431,7 @@ def build_summary(
         lines.append(
             f"■ 再実行: 同じ入力で判断が変わった割合 {_rate(replay.value)}（直近 4 週 {replay.n} 組）"
         )
+    lines.extend(funnel_lines or [])
     lines.append("■ ドリフト: " + ("異常なし" if not alerts else f"{len(alerts)} 件"))
     lines.extend(f"・{describe_alert(a)}" for a in alerts)
     if version_changes:
@@ -531,6 +540,7 @@ def run_weekly(
         version_changes=_version_changes(engine, recent_start, today),
         problem_count=len(flagged),
         replay=replay_rows[0],
+        funnel_lines=funnel.lines(funnel.summary(engine)),
     )
     if notify(text):
         _mark_notified(engine, rows, today)

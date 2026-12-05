@@ -15,6 +15,7 @@
     llm-eval sim           # 仮想売買 (PROPOSAL-0019) を最初から計算し直す (--since で登録前からの参考の計算。保存しない)
     llm-eval backfill      # 学習の締め切りより後の期間を当時の日付で分析させる (BACKFILL_FROM / BACKFILL_MAX)
     llm-eval fast-summary  # 5 営業日の判断・個別部分・候補の中での比較のまとめ (前向きと backfill を分ける)
+    llm-eval funnel-summary  # 段ごとの上乗せ (段 2 − 段 1、段 3 − 段 2) の常に有効な区間と、負けていないかの判定
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from llm_eval import (
     backtest,
     calibrate,
     fast_eval,
+    funnel,
     ingest,
     langfuse,
     metrics,
@@ -308,7 +310,7 @@ def main(argv: list[str] | None = None) -> None:
             "serve", "ingest", "score", "daily", "weekly", "news-causes", "calibrate-k", "summary",
             "screen", "screen-summary", "backtest-screen",
             "sim",
-            "backfill", "fast-summary",
+            "backfill", "fast-summary", "funnel-summary",
         ],
     )
     parser.add_argument("--date", type=date.fromisoformat, help="weekly: 期間の終わりの日 (JST)")
@@ -364,6 +366,8 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(run_backfill(settings, engine), ensure_ascii=False, indent=2))
     elif args.command == "fast-summary":
         print(json.dumps(fast_eval.summary(engine), ensure_ascii=False, indent=2, default=str))
+    elif args.command == "funnel-summary":
+        print(funnel.dumps(funnel.summary(engine)))
 
 
 if __name__ == "__main__":
