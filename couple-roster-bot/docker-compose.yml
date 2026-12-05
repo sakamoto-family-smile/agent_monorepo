@@ -8,6 +8,7 @@
 #
 # - roster.db はホストの ${ROSTER_DATA_DIR:-./data} に置き、コンテナでは /data に見せる
 # - roster.db に書くのは backend の 1 プロセスだけ。ホストの macOS から直接開かない
+#   (日次のバックアップは data/backup/ に backend が作り、scripts/offsite_backup.sh が外部 SSD へ写す)
 # - 秘密情報はそれを使うサービスにだけ渡す (backend: local.env / tailscale: tailscale.env)
 
 services:
@@ -26,6 +27,8 @@ services:
       - "127.0.0.1:${ROSTER_LOCAL_PORT:-8003}:8080"
     volumes:
       - ${ROSTER_DATA_DIR:-./data}:/data
+      # Google のサービスアカウントの鍵 (config/google/sa.json)。読み取り専用
+      - ./config/google:/config/google:ro
     mem_limit: 384m
     restart: unless-stopped
     logging:

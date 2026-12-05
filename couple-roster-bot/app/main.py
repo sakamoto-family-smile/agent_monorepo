@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import sqlalchemy as sa
 from fastapi import FastAPI, Request
@@ -22,6 +22,9 @@ from app.deps import Clock, Deps, utcnow
 from app.liff import routes as liff_routes
 from app.liff.auth import IdTokenVerifier, LineIdTokenVerifier
 from app.line.api import HttpLineApi, LineApi
+from app.scheduler import Scheduler
+from app.sheets.client import SheetsClient
+from app.sheets.client import build_client as build_sheets_client
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +34,7 @@ async def open_deps(
     line: LineApi | None = None,
     clock: Clock = utcnow,
     verifier: IdTokenVerifier | None = None,
+    sheets: SheetsClient | None = None,
 ) -> Deps:
     await asyncio.to_thread(db.upgrade, settings.database_url)
     if not settings.allowed_users:
@@ -39,9 +43,20 @@ async def open_deps(
         logger.warning("LINE_CHANNEL_SECRET / LINE_CHANNEL_ACCESS_TOKEN が未設定なので、webhook は 503 を返します")
     if not settings.liff_configured:
         logger.warning("LIFF_ID / LINE_LOGIN_CHANNEL_ID が未設定なので、登録・編集のフォームは 503 を返します")
+    if sheets is None:
+        sheets = build_sheets_client(settings)
+    if sheets is None:
+        logger.warning("スプレッドシートが未設定なので、「書き出し」は設定方法を返します")
     engine = db.make_engine(settings.database_url)
     api = line or HttpLineApi(settings.line_channel_access_token)
-    return Deps(settings=settings, engine=engine, line=api, verifier=verifier or LineIdTokenVerifier(), clock=clock)
+    return Deps(
+        settings=settings,
+        engine=engine,
+        line=api,
+        verifier=verifier or LineIdTokenVerifier(),
+        clock=clock,
+        sheets=sheets,
+    )
 
 
 async def close_deps(deps: Deps) -> None:
@@ -62,6 +77,7 @@ def create_app(
     line: LineApi | None = None,
     clock: Clock = utcnow,
     verifier: IdTokenVerifier | None = None,
+    sheets: SheetsClient | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     if not logging.getLogger().handlers:
@@ -70,11 +86,20 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        deps = await open_deps(settings, line, clock, verifier)
+        deps = await open_deps(settings, line, clock, verifier, sheets)
         app.state.deps = deps
+        stop = asyncio.Event()
+        task = None
+        # Cloud Run では定期処理を動かさない (既定は無効。Mac mini の local.env でだけ有効にする)
+        if settings.backup_schedule_enabled:
+            task = asyncio.create_task(Scheduler(deps).run_forever(stop))
         try:
             yield
         finally:
+            stop.set()
+            if task is not None:
+                with suppress(asyncio.CancelledError):
+                    await task
             await close_deps(deps)
 
     # 本番では docs・OpenAPI を出さない (Funnel で公開するのは決めたパスだけだが念のため)

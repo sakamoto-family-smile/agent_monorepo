@@ -1,6 +1,7 @@
 """イベント 1 件 → 返信のメッセージ。DB は同期の Connection で読む (webhook がスレッドで呼ぶ)。"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,6 +11,7 @@ from app import commands as cmd
 from app import roster
 from app.config import Settings
 from app.dedupe import LEVEL_LABEL
+from app.deps import Deps
 from app.line.events import LineEvent
 from app.line.messages import (
     duplicate_bubble,
@@ -20,6 +22,8 @@ from app.line.messages import (
     uri_button,
 )
 from app.repositories import entries as repo
+from app.sheets.export import ExportResult, Status, run_export
+from app.sheets.layout import describe
 
 PAGE_SIZE = 10
 # 重複の組は 1 回に 10 組まで (Flex のカルーセルは 12 個まで)
@@ -33,19 +37,36 @@ HELP_TEXT = (
     "・一覧 親戚 … 間柄（父 / 母 / 兄弟姉妹 / 祖父母 / 子 / 親戚 / 友人・知人 / 仕事関係 / その他）や\n"
     "　　夫側・妻側で絞る\n"
     "・重複 … 同じ人が二重に登録されていないか調べる\n"
-    "・使い方 … この説明\n"
-    "\n"
-    "「書き出し」（スプレッドシート）は準備中です。"
+    "・書き出し … 全員をスプレッドシートに書き出す（年賀状ソフトへの読み込みにも）\n"
+    "・使い方 … この説明"
 )
 
-EXPORT_NOT_READY = "「書き出し」は準備中です。もう少しお待ちください。"
+EXPORT_NOT_CONFIGURED = (
+    "スプレッドシートへの書き出しはまだ設定されていません。\n"
+    "config/local.env の SHEETS_SPREADSHEET_ID と、サービスアカウントの鍵（GOOGLE_APPLICATION_CREDENTIALS）を設定してください。"
+)
 FORM_NOT_READY = "登録のフォームはまだ設定されていません（LIFF_ID が未設定）。"
+
+
+@dataclass(frozen=True)
+class Later:
+    """DB のトランザクションを閉じてから動かす処理 (ネットワークを使う書き出しなど)。"""
+
+    run: Callable[[], list[dict[str, Any]]]
+
+
+Result = list[dict[str, Any]] | Later
 
 
 @dataclass(frozen=True)
 class Ctx:
     conn: Connection
-    settings: Settings
+    deps: Deps
+    user_id: str
+
+    @property
+    def settings(self) -> Settings:
+        return self.deps.settings
 
     def edit_url(self, entry_id: int) -> str | None:
         return self.settings.liff_url(f"?id={entry_id}")
@@ -131,7 +152,49 @@ def _duplicates(ctx: Ctx) -> list[dict[str, Any]]:
     return [flex, summary]
 
 
-def run(ctx: Ctx, command: cmd.Command) -> list[dict[str, Any]]:
+def export_messages(result: ExportResult) -> list[dict[str, Any]]:
+    match result.status:
+        case Status.OK:
+            return [text(f"📤 名簿を書き出しました（{result.row_count} 人）。\n{result.url}")]
+        case Status.NOT_CONFIGURED:
+            return [text(EXPORT_NOT_CONFIGURED)]
+        case Status.BUSY:
+            return [text("いま別の書き出しが動いています。少し待ってからもう一度送ってください。")]
+        case Status.SHARED_TOO_WIDELY:
+            return [
+                text(
+                    "⚠️ スプレッドシートの共有が広すぎるので、書き出しを止めました。\n"
+                    + "\n".join(f"・{p}" for p in result.problems)
+                    + f"\n\n共有を二人だけにしてから、もう一度送ってください。\n{result.url}"
+                )
+            ]
+        case Status.PENDING_CHANGES:
+            return [
+                text(
+                    "⚠️ スプレッドシートに、まだ名簿に入っていない変更があります: "
+                    + describe(result.pending)
+                    + "\n\n書き出すとこの変更は消えます。シートからの取り込みは準備中なので、"
+                    "要る変更はフォームで入れてください。\n"
+                    "変更を捨てて書き出すときは「書き出し 上書き」と送ってください。\n"
+                    + result.url,
+                    [message_item("書き出し 上書き", "書き出し 上書き")],
+                )
+            ]
+    return [text("⚠️ " + (result.error or "書き出しに失敗しました。"))]
+
+
+def _export(ctx: Ctx, force: bool) -> Later:
+    deps, by = ctx.deps, ctx.user_id
+
+    def later() -> list[dict[str, Any]]:
+        return export_messages(
+            run_export(deps.engine, deps.sheets, deps.settings, by=by, clock=deps.clock, force=force)
+        )
+
+    return Later(later)
+
+
+def run(ctx: Ctx, command: cmd.Command) -> Result:
     match command:
         case cmd.Search():
             return _search(ctx, command)
@@ -141,8 +204,8 @@ def run(ctx: Ctx, command: cmd.Command) -> list[dict[str, Any]]:
             return _register(ctx)
         case cmd.Duplicates():
             return _duplicates(ctx)
-        case cmd.Export():
-            return [text(EXPORT_NOT_READY)]
+        case cmd.Export(force=force):
+            return _export(ctx, force)
         case cmd.Invalid(message=message):
             return [text(message)]
         case cmd.Help() | cmd.Unknown():
@@ -150,8 +213,8 @@ def run(ctx: Ctx, command: cmd.Command) -> list[dict[str, Any]]:
     return []
 
 
-def handle(conn: Connection, ev: LineEvent, settings: Settings) -> list[dict[str, Any]]:
-    ctx = Ctx(conn=conn, settings=settings)
+def handle(conn: Connection, ev: LineEvent, deps: Deps) -> Result:
+    ctx = Ctx(conn=conn, deps=deps, user_id=ev.user_id or "")
     if ev.type == "follow":
         return [text("友だち追加ありがとうございます。\n\n" + HELP_TEXT, _help_quick_reply())]
     if ev.type == "postback" and ev.postback_data:

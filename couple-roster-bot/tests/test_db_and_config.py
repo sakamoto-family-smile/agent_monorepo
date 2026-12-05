@@ -90,3 +90,38 @@ def test_cli_add_and_search(db_url: str, capsys: pytest.CaptureFixture[str]) -> 
     assert "山田太郎" in out
     assert "100-0001" in out
     assert "-- 1 件" in out
+
+
+def test_settings_sheets_and_backup_from_env() -> None:
+    s = Settings.from_env(
+        {
+            "SHEETS_SPREADSHEET_ID": "sid",
+            "GOOGLE_APPLICATION_CREDENTIALS": "/config/sa.json",
+            "SHEETS_ALLOWED_SHARE_EMAILS": " A@example.com, b@example.com ,",
+            "BACKUP_SCHEDULE_ENABLED": "true",
+            "BACKUP_HOUR": "4",
+        }
+    )
+    assert s.sheets_configured
+    assert s.sheets_sheet_name == "名簿"
+    assert s.sheets_allowed_share_emails == {"a@example.com", "b@example.com"}
+    assert s.sheets_url == "https://docs.google.com/spreadsheets/d/sid/edit"
+    assert s.backup_schedule_enabled and s.backup_hour == 4 and s.backup_keep == 14
+    assert not Settings.from_env({"SHEETS_SPREADSHEET_ID": "sid"}).sheets_configured
+    oauth = {"SHEETS_SPREADSHEET_ID": "sid", "GOOGLE_OAUTH_CLIENT_ID": "c", "GOOGLE_OAUTH_CLIENT_SECRET": "s",
+             "GOOGLE_OAUTH_REFRESH_TOKEN": "r"}
+    assert Settings.from_env(oauth).sheets_configured
+    assert not Settings.from_env({}).backup_schedule_enabled
+
+
+@pytest.mark.parametrize(("name", "value"), [("BACKUP_HOUR", "25"), ("BACKUP_KEEP", "x"), ("PURGE_AFTER_DAYS", "0")])
+def test_settings_rejects_bad_numbers(name: str, value: str) -> None:
+    with pytest.raises(ConfigError, match=name):
+        Settings.from_env({name: value})
+
+
+def test_cli_export_without_config(db_url: str, capsys: pytest.CaptureFixture[str]) -> None:
+    settings = Settings(database_url=db_url)
+    db.upgrade(db_url)
+    assert cli.main(["export"], settings) == 1
+    assert "SHEETS_SPREADSHEET_ID" in capsys.readouterr().out

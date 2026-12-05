@@ -46,7 +46,7 @@ async def _read_limited(request: Request) -> bytes:
     return b"".join(chunks)
 
 
-def process_event(deps: Deps, ev: LineEvent) -> list[dict[str, Any]] | None:
+def process_event(deps: Deps, ev: LineEvent) -> handlers.Result | None:
     """1 つのトランザクションで「処理済み」の印と処理をする。処理済みなら None。"""
     try:
         with deps.engine.begin() as conn:
@@ -61,7 +61,7 @@ def process_event(deps: Deps, ev: LineEvent) -> list[dict[str, Any]] | None:
             conn.execute(
                 processed_events.insert().values(webhook_event_id=ev.webhook_event_id, processed_at=deps.clock())
             )
-            return handlers.handle(conn, ev, deps.settings)
+            return handlers.handle(conn, ev, deps)
     except IntegrityError:
         return None
 
@@ -96,7 +96,9 @@ async def webhook(
             logger.info("dropped event from non-allowed source (user=%s)", user_hash(ev.user_id))
             continue
         try:
-            messages = await run_in_threadpool(process_event, deps, ev)
+            result = await run_in_threadpool(process_event, deps, ev)
+            # 書き出しのようにネットワークを使う処理は、DB のトランザクションを閉じてから動かす
+            messages = await run_in_threadpool(result.run) if isinstance(result, handlers.Later) else result
         except Exception:  # 1 件の失敗で残りのイベントを落とさない。LINE には 200 を返す (再送の嵐を防ぐ)
             logger.exception("failed to handle event type=%s", ev.type)
             messages = [text(ERROR_REPLY)]
