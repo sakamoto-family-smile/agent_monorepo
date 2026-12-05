@@ -34,7 +34,7 @@ services:
         max-size: 10m
         max-file: "5"
 
-  # LINE の Webhook のパスだけを Tailscale Funnel で公開する (config/tailscale-serve.json。LIFF のパスは PR2 で足す)。
+  # LINE の Webhook と LIFF (フォームと API) のパスだけを Tailscale Funnel で公開する (config/tailscale-serve.json)。
   # 他のエージェントとは別のノード (別ホスト名) にする。profile `public` を付けたときだけ起動する
   tailscale:
     image: tailscale/tailscale:v1.90.6

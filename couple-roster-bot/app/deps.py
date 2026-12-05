@@ -1,4 +1,4 @@
-"""アプリ全体で共有するもの (設定・DB・LINE・時計)。"""
+"""アプリ全体で共有するもの (設定・DB・LINE・ID トークンの検証・時計)。"""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from sqlalchemy.engine import Engine
 
 from app.config import Settings
+from app.liff.auth import IdTokenVerifier
 from app.line.api import LineApi
 
 Clock = Callable[[], datetime]
@@ -22,4 +23,5 @@ class Deps:
     settings: Settings
     engine: Engine
     line: LineApi
+    verifier: IdTokenVerifier
     clock: Clock = utcnow

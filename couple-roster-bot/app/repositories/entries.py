@@ -169,3 +169,131 @@ def count_by_relation(conn: Connection) -> dict[str, int]:
         .group_by(entries.c.relation)
     ).all()
     return {r[0]: r[1] for r in rows}
+
+
+# ── 更新・削除・復元 (PR2) ──────────────────────────────────────────────────
+
+
+class EntryNotFound(LookupError):
+    """指定の id の人がいない (削除済みを含む操作では、削除済みでない)。"""
+
+
+class VersionConflict(RuntimeError):
+    """フォームを開いた後に、もう一人が同じ人を変更・削除した。"""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """重複の判定の比べる相手。削除済み (deleted_at あり) も含む。"""
+
+    id: int
+    name: str
+    kana: str | None
+    postal_code: str | None
+    address1: str
+    relation: str
+    deleted: bool
+
+
+def _values(inp: EntryInput) -> dict[str, str | None]:
+    return _snapshot(inp)
+
+
+def _current_values(conn: Connection, entry_id: int) -> tuple[dict[str, object], int, bool] | None:
+    cols = [entries.c[k] for k in EntryInput.__dataclass_fields__]
+    row = conn.execute(
+        sa.select(*cols, entries.c.version, entries.c.deleted_at).where(entries.c.id == entry_id)
+    ).first()
+    if row is None:
+        return None
+    m = dict(row._mapping)
+    version = m.pop("version")
+    deleted = m.pop("deleted_at") is not None
+    return m, version, deleted
+
+
+def _history(conn: Connection, entry_id: int, action: str, before, after, by: str, now: datetime) -> None:
+    conn.execute(
+        entry_history.insert().values(
+            entry_id=entry_id, action=action, before=before, after=after, changed_by=by, changed_at=now
+        )
+    )
+
+
+def _guarded_update(
+    conn: Connection, entry_id: int, expected_version: int, *, deleted: bool, values: dict[str, object]
+) -> None:
+    """version と削除の状態が想定どおりのときだけ書き換える。合わなければ例外。"""
+    state = entries.c.deleted_at.is_not(None) if deleted else entries.c.deleted_at.is_(None)
+    res = conn.execute(
+        entries.update()
+        .where(entries.c.id == entry_id, entries.c.version == expected_version, state)
+        .values(**values, version=entries.c.version + 1)
+    )
+    if res.rowcount == 1:
+        return
+    current = _current_values(conn, entry_id)
+    if current is None or current[2] != deleted:
+        raise EntryNotFound(entry_id)
+    raise VersionConflict(entry_id)
+
+
+def update(conn: Connection, entry_id: int, inp: EntryInput, by: str, now: datetime, *, expected_version: int) -> Entry:
+    current = _current_values(conn, entry_id)
+    if current is None or current[2]:
+        raise EntryNotFound(entry_id)
+    after = _values(inp)
+    _guarded_update(
+        conn, entry_id, expected_version, deleted=False, values={**after, "updated_by": by, "updated_at": now}
+    )
+    _history(conn, entry_id, "update", current[0], after, by, now)
+    entry = get(conn, entry_id)
+    assert entry is not None
+    return entry
+
+
+def delete(conn: Connection, entry_id: int, by: str, now: datetime, *, expected_version: int) -> None:
+    """論理削除。30 日は restore で戻せる (物理削除は PR3 の定期処理)。"""
+    current = _current_values(conn, entry_id)
+    if current is None or current[2]:
+        raise EntryNotFound(entry_id)
+    _guarded_update(
+        conn, entry_id, expected_version, deleted=False, values={"deleted_at": now, "updated_by": by, "updated_at": now}
+    )
+    _history(conn, entry_id, "delete", current[0], None, by, now)
+
+
+def restore(conn: Connection, entry_id: int, by: str, now: datetime) -> Entry:
+    current = _current_values(conn, entry_id)
+    if current is None or not current[2]:
+        raise EntryNotFound(entry_id)
+    _guarded_update(
+        conn, entry_id, current[1], deleted=True, values={"deleted_at": None, "updated_by": by, "updated_at": now}
+    )
+    _history(conn, entry_id, "restore", None, current[0], by, now)
+    entry = get(conn, entry_id)
+    assert entry is not None
+    return entry
+
+
+def candidates(conn: Connection, *, include_deleted: bool) -> list[Candidate]:
+    """重複の判定に使う全員 (数百〜千件なので全件読む)。"""
+    query = sa.select(
+        entries.c.id,
+        entries.c.name,
+        entries.c.kana,
+        entries.c.postal_code,
+        entries.c.address1,
+        entries.c.relation,
+        entries.c.deleted_at.is_not(None).label("deleted"),
+    ).order_by(entries.c.id)
+    if not include_deleted:
+        query = query.where(entries.c.deleted_at.is_(None))
+    return [Candidate(**r._mapping) for r in conn.execute(query)]
+
+
+def get_many(conn: Connection, ids: list[int]) -> dict[int, Entry]:
+    if not ids:
+        return {}
+    rows = conn.execute(sa.select(*_COLUMNS).where(entries.c.id.in_(ids), entries.c.deleted_at.is_(None)))
+    return {r.id: _to_entry(r) for r in rows}

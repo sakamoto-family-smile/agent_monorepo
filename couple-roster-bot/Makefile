@@ -1,4 +1,4 @@
-.PHONY: help install test test-pg lint up up-private down ps logs sh-db add search
+.PHONY: help install test test-pg lint up up-private down ps logs sh-db add search richmenu richmenu-image
 
 COMPOSE = HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose
 PG_TEST_URL = postgresql+psycopg://postgres:postgres@127.0.0.1:55433/postgres
@@ -14,6 +14,8 @@ help:
 	@echo "  sh-db       コンテナの中で roster.db を読み取り専用で開く (ホストからは開かない)"
 	@echo "  add ARGS='--name … --address … --relation 親戚'  動作確認用に 1 人登録する"
 	@echo "  search Q=山田"
+	@echo "  richmenu    リッチメニューを LINE に登録する (config/local.env の LIFF_ID を使う)"
+	@echo "  richmenu-image  リッチメニューの画像を作り直す"
 
 install:
 	uv sync
@@ -55,3 +57,9 @@ add:
 
 search:
 	$(COMPOSE) exec backend python -m app.cli search "$(Q)"
+
+richmenu:
+	uv run --with httpx python scripts/setup_richmenu.py
+
+richmenu-image:
+	uv run --no-project --with pillow python scripts/make_richmenu_image.py --font "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc"

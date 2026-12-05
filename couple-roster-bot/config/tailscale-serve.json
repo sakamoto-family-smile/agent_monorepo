@@ -9,6 +9,12 @@
       "Handlers": {
         "/api/line/": {
           "Proxy": "http://backend:8080/api/line/"
+        },
+        "/liff/": {
+          "Proxy": "http://backend:8080/liff/"
+        },
+        "/api/liff/": {
+          "Proxy": "http://backend:8080/api/liff/"
         }
       }
     }

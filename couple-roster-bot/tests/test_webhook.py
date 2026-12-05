@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 from app.db.tables import processed_events
 
-from conftest import KANA_SUFFIX, STRANGER, WIFE, Env, add
+from conftest import KANA_SUFFIX, LIFF_ID, STRANGER, WIFE, Env, add
 
 
 async def test_rejects_bad_signature(env: Env) -> None:
@@ -139,11 +139,7 @@ async def test_reply_failure_does_not_break_webhook(env: Env) -> None:
 
 
 async def test_returns_503_when_line_is_not_configured(env: Env) -> None:
-    from dataclasses import replace
-
-    env.client._transport.app.state.deps = replace(  # type: ignore[attr-defined]
-        env.deps, settings=replace(env.deps.settings, line_channel_secret="")
-    )
+    env.set_settings(line_channel_secret="")
     res = await env.post(env.text_event("使い方"))
     assert res.status_code == 503
 
@@ -162,3 +158,55 @@ async def test_long_search_query_still_pages(env: Env) -> None:
     assert len(data) <= 300
     await env.post(env.postback_event(data))
     assert "11〜11 人目" in env.line.last_text()
+
+
+# ── PR2: フォームへの導線と重複 ─────────────────────────────────────────────
+
+
+async def test_cards_have_edit_button_to_liff(env: Env) -> None:
+    entry = add(env.engine)
+    messages = await env.send("検索 山田")
+    footer = messages[0]["contents"]["contents"][0]["footer"]
+    action = footer["contents"][0]["action"]
+    assert action == {"type": "uri", "label": "編集する", "uri": f"https://liff.line.me/{LIFF_ID}?id={entry.id}"}
+
+
+async def test_cards_have_no_edit_button_without_liff(env: Env) -> None:
+    add(env.engine)
+    env.set_settings(liff_id="")
+    messages = await env.send("一覧")
+    assert "footer" not in messages[0]["contents"]["contents"][0]
+
+
+async def test_register_opens_form(env: Env) -> None:
+    messages = await env.send("登録")
+    assert f"https://liff.line.me/{LIFF_ID}" in str(messages[0])
+    env.set_settings(liff_id="")
+    messages = await env.send("登録")
+    assert "LIFF_ID" in messages[0]["text"]
+
+
+async def test_duplicates_command(env: Env) -> None:
+    assert "見つかりませんでした" in (await env.send("重複"))[0]["text"]
+    a = add(env.engine, name="山田 太郎", address1="東京都千代田区千代田1-1")
+    b = add(env.engine, name="山田太郎", address1="東京都千代田区千代田一丁目1番", postal_code=None)
+    add(env.engine, name="山田 花子", kana="やまだ はなこ", address1="東京都千代田区千代田1-1")  # 同じ住所は出さない
+    c = add(env.engine, name="佐藤 一郎", kana="さとう いちろう", postal_code="530-0001", address1="大阪府")
+    d = add(env.engine, name="佐藤 一郎", kana="さとう いちろう", postal_code="460-0001", address1="愛知県")
+    messages = await env.send("重複")
+    bubbles = messages[0]["contents"]["contents"]
+    assert len(bubbles) == 2
+    first, second = str(bubbles[0]), str(bubbles[1])
+    assert "同じ人（名前・住所）" in first and f"id {a.id}" in first and f"id {b.id}" in first
+    assert "同じ人かも" in second and f"id {c.id}" in second and f"id {d.id}" in second
+    assert "2 組" in messages[1]["text"]
+    assert bubbles[0]["footer"]["contents"][1]["action"]["uri"].endswith(f"?id={b.id}")
+
+
+async def test_duplicates_command_limits_pairs(env: Env) -> None:
+    for i in range(12):
+        add(env.engine, name=f"同名{i}", kana=None, address1=f"東京都{i}")
+        add(env.engine, name=f"同名{i}", kana=None, address1=f"大阪府{i}")
+    messages = await env.send("重複")
+    assert len(messages[0]["contents"]["contents"]) == 10
+    assert "12 組あります（先頭の 10 組）" in messages[1]["text"]
