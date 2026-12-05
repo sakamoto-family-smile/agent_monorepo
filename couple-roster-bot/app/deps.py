@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 from app.config import Settings
 from app.liff.auth import IdTokenVerifier
 from app.line.api import LineApi
+from app.sheets.client import SheetsClient
 
 Clock = Callable[[], datetime]
 
@@ -25,3 +26,5 @@ class Deps:
     line: LineApi
     verifier: IdTokenVerifier
     clock: Clock = utcnow
+    # スプレッドシート (未設定なら None)
+    sheets: SheetsClient | None = None

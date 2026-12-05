@@ -48,3 +48,16 @@ processed_events = sa.Table(
     sa.Column("webhook_event_id", sa.Text, primary_key=True),
     sa.Column("processed_at", sa.DateTime(timezone=True), nullable=False),
 )
+
+# スプレッドシートへの書き出しの記録 (PR3)。status: ok | blocked | error
+exports = sa.Table(
+    "exports",
+    metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("requested_by", sa.Text, nullable=False),
+    sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("finished_at", sa.DateTime(timezone=True)),
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("row_count", sa.Integer),
+    sa.Column("message", sa.Text),
+)

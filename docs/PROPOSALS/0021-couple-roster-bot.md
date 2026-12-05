@@ -472,6 +472,7 @@ SQLite + SQLAlchemy にして、Postgres では CI で同じテストを流す�
 | 2026-12-05 | Draft | スプレッドシートからの取り込み（確認画面つき）と重複の判定（登録・取り込み・`重複` コマンド）を追加 |
 | 2026-12-05 | PR1 | 骨組み・DB（SQLite / Postgres の両方でテスト）・Webhook・`検索` / `一覧` / `使い方`・compose と Funnel。動作確認用に CLI の `add` / `search` を足した。検索語は「次へ」の postback に入れるため 25 文字まで |
 | 2026-12-05 | PR2 | LIFF フォーム（登録・編集・削除・復元、郵便番号の補完、`version` での同時編集の検出）・重複の判定（`dedupe.py`、保存前の確認、`重複` コマンド）・カードの「編集する」・`登録` コマンド・リッチメニュー。保存したことはトークには流さず、フォームに表示して閉じる（push の通数を使わないため）。郵便番号が同じで名前も同じなら、番地が違っても「同じ人」とする |
+| 2026-12-05 | PR3 | スプレッドシートへの書き出し（共有先の確認・取り込んでいない変更の検出・`書き出し 上書き`・RAW で書いて数式にしない・`exports` に記録）・日次バックアップと論理削除の掃除（`BACKUP_SCHEDULE_ENABLED`）・外部 SSD への写し・Healthchecks。Google の API は google-auth + REST を直接呼ぶ（google-api-python-client は入れない）。OAuth（refresh token）にも切り替えられる。書き出しは LINE の reply の前に DB のトランザクションを閉じてから動かす。バックアップの失敗は push せず Healthchecks の `/fail` だけで知らせる |
 
 ### 実装フェーズ
 

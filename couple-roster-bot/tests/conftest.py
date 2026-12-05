@@ -30,6 +30,7 @@ from app.liff.auth import IdTokenError, VerifiedUser
 from app.line.events import signature
 from app.main import close_deps, create_app, open_deps
 from app.repositories import entries as repo
+from app.sheets.client import Permission, SheetsError
 
 PG_URL = os.environ.get("ROSTER_TEST_POSTGRES_URL", "")
 SECRET = "test-channel-secret"
@@ -114,6 +115,47 @@ class FakeVerifier:
         return VerifiedUser(user_id=TOKENS[id_token])
 
 
+SA_EMAIL = "roster@proj.iam.gserviceaccount.com"
+OWNER_EMAIL = "husband@example.com"
+SPREADSHEET_ID = "sheet-123"
+
+
+@dataclass
+class FakeSheets:
+    """メモリの中のスプレッドシート。sheets[名前] = 行のリスト (表示どおりの文字列)。"""
+
+    sheets: dict[str, list[list[str]]] = field(default_factory=dict)
+    perms: list[Permission] = field(
+        default_factory=lambda: [
+            Permission("user", "owner", OWNER_EMAIL),
+            Permission("user", "writer", "wife@example.com"),
+            Permission("user", "writer", SA_EMAIL),
+        ]
+    )
+    email: str | None = SA_EMAIL
+    error: SheetsError | None = None
+    writes: int = 0
+    meta: tuple[int, int] | None = None
+
+    def account_email(self) -> str | None:
+        return self.email
+
+    def permissions(self, spreadsheet_id: str) -> list[Permission]:
+        assert spreadsheet_id == SPREADSHEET_ID
+        if self.error:
+            raise self.error
+        return list(self.perms)
+
+    def read(self, spreadsheet_id: str, sheet: str) -> list[list[str]]:
+        return [list(r) for r in self.sheets.get(sheet, [])]
+
+    def replace(self, spreadsheet_id: str, sheet: str, rows: list[list[Any]], meta_columns: tuple[int, int]) -> None:
+        # Sheets は数値も表示どおりの文字列で返す
+        self.sheets[sheet] = [["" if c is None else str(c) for c in r] for r in rows]
+        self.writes += 1
+        self.meta = meta_columns
+
+
 def auth(token: str = "token-husband") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
@@ -144,6 +186,9 @@ def make_settings(db_url: str, **overrides: Any) -> Settings:
         "allowed_users": {HUSBAND: "夫", WIFE: "妻"},
         "liff_id": LIFF_ID,
         "line_login_channel_id": LOGIN_CHANNEL_ID,
+        "sheets_spreadsheet_id": SPREADSHEET_ID,
+        "google_application_credentials": "/config/sa.json",
+        "sheets_allowed_share_emails": frozenset({OWNER_EMAIL, "wife@example.com"}),
     }
     values.update(overrides)
     return Settings(**values)
@@ -156,6 +201,7 @@ class Env:
     clock: FakeClock
     client: httpx.AsyncClient
     verifier: FakeVerifier
+    sheets: FakeSheets
     _seq: int = 0
 
     @property
@@ -211,10 +257,11 @@ async def env(db_url: str) -> AsyncIterator[Env]:
     line = FakeLine()
     clock = FakeClock()
     verifier = FakeVerifier()
-    deps = await open_deps(settings, line, clock, verifier)
-    app = create_app(settings, line, clock, verifier)
+    sheets = FakeSheets()
+    deps = await open_deps(settings, line, clock, verifier, sheets)
+    app = create_app(settings, line, clock, verifier, sheets)
     app.state.deps = deps
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        yield Env(deps=deps, line=line, clock=clock, client=client, verifier=verifier)
+        yield Env(deps=deps, line=line, clock=clock, client=client, verifier=verifier, sheets=sheets)
     await close_deps(deps)

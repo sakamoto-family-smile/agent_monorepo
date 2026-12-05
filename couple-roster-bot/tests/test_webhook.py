@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 import pytest
 import sqlalchemy as sa
@@ -87,9 +88,37 @@ async def test_list_with_bad_filter_explains(env: Env) -> None:
     assert "親戚" in messages[0]["text"]
 
 
-async def test_export_is_not_ready_yet(env: Env) -> None:
+async def test_export_writes_sheet_and_replies_link(env: Env) -> None:
+    add(env.engine)
     messages = await env.send("書き出し")
-    assert "準備中" in messages[0]["text"]
+    assert "書き出しました（1 人）" in messages[0]["text"]
+    assert "https://docs.google.com/spreadsheets/d/sheet-123/edit" in messages[0]["text"]
+    assert env.sheets.writes == 1
+
+
+async def test_export_stops_on_pending_changes_then_force(env: Env) -> None:
+    add(env.engine)
+    await env.send("書き出し")
+    env.sheets.sheets["名簿"].append(["親戚", "", "新しい人", "", "", "東京都", "", "", "", "", ""])
+    messages = await env.send("書き出し")
+    assert "新しい行 1（3行目）" in messages[0]["text"]
+    assert messages[0]["quickReply"]["items"][0]["action"]["text"] == "書き出し 上書き"
+    assert env.sheets.writes == 1
+    messages = await env.send("書き出し 上書き")
+    assert "書き出しました" in messages[0]["text"]
+    assert env.sheets.writes == 2
+
+
+async def test_export_not_configured(env: Env) -> None:
+    env.deps = replace(env.deps, sheets=None)
+    env.client._transport.app.state.deps = env.deps  # type: ignore[attr-defined]
+    messages = await env.send("書き出し")
+    assert "SHEETS_SPREADSHEET_ID" in messages[0]["text"]
+
+
+async def test_export_with_bad_argument(env: Env) -> None:
+    messages = await env.send("書き出し 全部")
+    assert "書き出し 上書き" in messages[0]["text"]
 
 
 async def test_follow_event_sends_help(env: Env) -> None:

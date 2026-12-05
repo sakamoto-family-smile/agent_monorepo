@@ -4,7 +4,7 @@
     一覧 [間柄|側]   ふりがな順。10 件ずつ
     登録             フォーム (LIFF) を開くボタン
     重複             今の名簿の重複の疑い
-    書き出し         (PR3 で対応)
+    書き出し [上書き] スプレッドシートへ書き出す
     使い方
 """
 from __future__ import annotations
@@ -56,7 +56,8 @@ class Help:
 
 @dataclass(frozen=True)
 class Export:
-    pass
+    # 取り込んでいないシートの変更を捨てて書き出す (`書き出し 上書き`)
+    force: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,11 @@ def parse_text(text: str) -> Command:
     if word == "一覧":
         return parse_list_filter(arg)
     if word == "書き出し":
-        return Export()
+        if not arg:
+            return Export()
+        if arg == "上書き":
+            return Export(force=True)
+        return Invalid("「書き出し」か「書き出し 上書き」と送ってください。")
     if word in {"登録", "追加", "新規"}:
         return Register()
     if word in {"重複", "重複チェック"}:

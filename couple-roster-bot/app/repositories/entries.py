@@ -297,3 +297,27 @@ def get_many(conn: Connection, ids: list[int]) -> dict[int, Entry]:
         return {}
     rows = conn.execute(sa.select(*_COLUMNS).where(entries.c.id.in_(ids), entries.c.deleted_at.is_(None)))
     return {r.id: _to_entry(r) for r in rows}
+
+
+# ── 書き出し・掃除 (PR3) ────────────────────────────────────────────────────
+
+
+def all_active(conn: Connection) -> list[Entry]:
+    rows = conn.execute(sa.select(*_COLUMNS).where(entries.c.deleted_at.is_(None)).order_by(entries.c.id))
+    return [_to_entry(r) for r in rows]
+
+
+def purge_deleted(conn: Connection, before: datetime) -> int:
+    """before より前に論理削除した人を消す (履歴も ON DELETE CASCADE で消える)。消した人数を返す。"""
+    ids = [
+        r[0]
+        for r in conn.execute(
+            sa.select(entries.c.id).where(entries.c.deleted_at.is_not(None), entries.c.deleted_at < before)
+        )
+    ]
+    if not ids:
+        return 0
+    # SQLite は外部キーの ON DELETE を PRAGMA foreign_keys に頼るので、履歴は明示して消す
+    conn.execute(entry_history.delete().where(entry_history.c.entry_id.in_(ids)))
+    conn.execute(entries.delete().where(entries.c.id.in_(ids)))
+    return len(ids)

@@ -12,6 +12,11 @@ from zoneinfo import ZoneInfo
 
 DEFAULT_DATABASE_URL = "sqlite:///data/roster.db"
 DEFAULT_TZ = "Asia/Tokyo"
+DEFAULT_SHEET_NAME = "名簿"
+DEFAULT_BACKUP_HOUR = 3
+DEFAULT_BACKUP_KEEP = 14
+# 論理削除した人をこの日数のあとに物理削除する (フォームから戻せるのはこの間だけ)
+DEFAULT_PURGE_AFTER_DAYS = 30
 
 
 class ConfigError(ValueError):
@@ -33,6 +38,23 @@ def parse_allowed_users(raw: str) -> dict[str, str]:
     return users
 
 
+def _bool(raw: str) -> bool:
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _int(env: Mapping[str, str], name: str, default: int, low: int, high: int) -> int:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as e:
+        raise ConfigError(f"{name} は整数で指定してください") from e
+    if not low <= value <= high:
+        raise ConfigError(f"{name} は {low}〜{high} で指定してください")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     app_env: str = "dev"
@@ -45,6 +67,23 @@ class Settings:
     # LIFF (登録・編集のフォーム)。どちらかが空ならフォームと /api/liff は 503
     liff_id: str = ""
     line_login_channel_id: str = ""
+    # スプレッドシートへの書き出し (PR3)。spreadsheet id が空なら「書き出し」は設定方法を返す
+    sheets_spreadsheet_id: str = ""
+    sheets_sheet_name: str = DEFAULT_SHEET_NAME
+    # サービスアカウントの鍵ファイル。組織のポリシーで鍵が作れないときは下の OAuth (refresh token) を使う
+    google_application_credentials: str = ""
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: str = ""
+    google_oauth_refresh_token: str = ""
+    # 書き出し先の共有を許すアドレス (二人の Google アカウント)。サービスアカウント自身は自動で許す
+    sheets_allowed_share_emails: frozenset[str] = frozenset()
+    # 定期処理 (日次バックアップ・論理削除の掃除・死活監視)。Mac mini の local.env でだけ true にする
+    backup_schedule_enabled: bool = False
+    backup_hour: int = DEFAULT_BACKUP_HOUR
+    backup_keep: int = DEFAULT_BACKUP_KEEP
+    backup_dir: str = ""
+    purge_after_days: int = DEFAULT_PURGE_AFTER_DAYS
+    healthcheck_ping_url: str = ""
 
     @property
     def is_prod(self) -> bool:
@@ -66,6 +105,18 @@ class Settings:
         """LINE の中でフォームを開く URL。path はエンドポイント URL (…/liff/form.html) の後ろに付く。"""
         return f"https://liff.line.me/{self.liff_id}{path}" if self.liff_id else None
 
+    @property
+    def sheets_configured(self) -> bool:
+        has_sa = bool(self.google_application_credentials)
+        has_oauth = bool(
+            self.google_oauth_client_id and self.google_oauth_client_secret and self.google_oauth_refresh_token
+        )
+        return bool(self.sheets_spreadsheet_id) and (has_sa or has_oauth)
+
+    @property
+    def sheets_url(self) -> str:
+        return f"https://docs.google.com/spreadsheets/d/{self.sheets_spreadsheet_id}/edit"
+
     def display_name(self, user_id: str) -> str:
         return self.allowed_users.get(user_id, "?")
 
@@ -81,4 +132,19 @@ class Settings:
             tz=ZoneInfo(env.get("TZ_NAME", DEFAULT_TZ)),
             liff_id=env.get("LIFF_ID", ""),
             line_login_channel_id=env.get("LINE_LOGIN_CHANNEL_ID", ""),
+            sheets_spreadsheet_id=env.get("SHEETS_SPREADSHEET_ID", ""),
+            sheets_sheet_name=env.get("SHEETS_SHEET_NAME") or DEFAULT_SHEET_NAME,
+            google_application_credentials=env.get("GOOGLE_APPLICATION_CREDENTIALS", ""),
+            google_oauth_client_id=env.get("GOOGLE_OAUTH_CLIENT_ID", ""),
+            google_oauth_client_secret=env.get("GOOGLE_OAUTH_CLIENT_SECRET", ""),
+            google_oauth_refresh_token=env.get("GOOGLE_OAUTH_REFRESH_TOKEN", ""),
+            sheets_allowed_share_emails=frozenset(
+                e.strip().lower() for e in env.get("SHEETS_ALLOWED_SHARE_EMAILS", "").split(",") if e.strip()
+            ),
+            backup_schedule_enabled=_bool(env.get("BACKUP_SCHEDULE_ENABLED", "")),
+            backup_hour=_int(env, "BACKUP_HOUR", DEFAULT_BACKUP_HOUR, 0, 23),
+            backup_keep=_int(env, "BACKUP_KEEP", DEFAULT_BACKUP_KEEP, 1, 365),
+            backup_dir=env.get("BACKUP_DIR", ""),
+            purge_after_days=_int(env, "PURGE_AFTER_DAYS", DEFAULT_PURGE_AFTER_DAYS, 1, 3650),
+            healthcheck_ping_url=env.get("HEALTHCHECK_PING_URL", ""),
         )

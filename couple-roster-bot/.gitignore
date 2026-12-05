@@ -3,6 +3,9 @@ data/
 # ローカル本番の設定 (秘密情報を含む)。雛形 (*.example) だけ追跡する
 config/*.env
 config/*.json.key
+# Google の鍵 (サービスアカウント)。ディレクトリだけ追跡する
+config/google/*
+!config/google/.gitkeep
 __pycache__/
 *.py[cod]
 .venv/
