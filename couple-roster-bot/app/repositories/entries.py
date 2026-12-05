@@ -105,7 +105,7 @@ def search_terms(query: str) -> list[str]:
     return nfkc(query).split()[:MAX_TERMS]
 
 
-def create(conn: Connection, inp: EntryInput, by: str, now: datetime) -> Entry:
+def create(conn: Connection, inp: EntryInput, by: str, now: datetime, *, action: str = "create") -> Entry:
     values = _snapshot(inp)
     entry_id = conn.execute(
         entries.insert()
@@ -114,7 +114,7 @@ def create(conn: Connection, inp: EntryInput, by: str, now: datetime) -> Entry:
     ).scalar_one()
     conn.execute(
         entry_history.insert().values(
-            entry_id=entry_id, action="create", before=None, after=values, changed_by=by, changed_at=now
+            entry_id=entry_id, action=action, before=None, after=values, changed_by=by, changed_at=now
         )
     )
     entry = get(conn, entry_id)
@@ -238,7 +238,16 @@ def _guarded_update(
     raise VersionConflict(entry_id)
 
 
-def update(conn: Connection, entry_id: int, inp: EntryInput, by: str, now: datetime, *, expected_version: int) -> Entry:
+def update(
+    conn: Connection,
+    entry_id: int,
+    inp: EntryInput,
+    by: str,
+    now: datetime,
+    *,
+    expected_version: int,
+    action: str = "update",
+) -> Entry:
     current = _current_values(conn, entry_id)
     if current is None or current[2]:
         raise EntryNotFound(entry_id)
@@ -246,7 +255,7 @@ def update(conn: Connection, entry_id: int, inp: EntryInput, by: str, now: datet
     _guarded_update(
         conn, entry_id, expected_version, deleted=False, values={**after, "updated_by": by, "updated_at": now}
     )
-    _history(conn, entry_id, "update", current[0], after, by, now)
+    _history(conn, entry_id, action, current[0], after, by, now)
     entry = get(conn, entry_id)
     assert entry is not None
     return entry

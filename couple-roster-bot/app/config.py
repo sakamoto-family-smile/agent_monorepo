@@ -17,6 +17,7 @@ DEFAULT_BACKUP_HOUR = 3
 DEFAULT_BACKUP_KEEP = 14
 # 論理削除した人をこの日数のあとに物理削除する (フォームから戻せるのはこの間だけ)
 DEFAULT_PURGE_AFTER_DAYS = 30
+DEFAULT_IMPORT_MAX_ROWS = 1000
 
 
 class ConfigError(ValueError):
@@ -84,6 +85,8 @@ class Settings:
     backup_dir: str = ""
     purge_after_days: int = DEFAULT_PURGE_AFTER_DAYS
     healthcheck_ping_url: str = ""
+    # 1 回の取り込みの上限 (行)
+    import_max_rows: int = DEFAULT_IMPORT_MAX_ROWS
 
     @property
     def is_prod(self) -> bool:
@@ -147,4 +150,5 @@ class Settings:
             backup_dir=env.get("BACKUP_DIR", ""),
             purge_after_days=_int(env, "PURGE_AFTER_DAYS", DEFAULT_PURGE_AFTER_DAYS, 1, 3650),
             healthcheck_ping_url=env.get("HEALTHCHECK_PING_URL", ""),
+            import_max_rows=_int(env, "IMPORT_MAX_ROWS", DEFAULT_IMPORT_MAX_ROWS, 1, 10000),
         )

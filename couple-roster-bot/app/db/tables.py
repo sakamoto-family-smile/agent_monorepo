@@ -61,3 +61,35 @@ exports = sa.Table(
     sa.Column("row_count", sa.Integer),
     sa.Column("message", sa.Text),
 )
+
+# スプレッドシート・CSV からの取り込みの下書き (PR4)。status: preview | applied | expired
+imports = sa.Table(
+    "imports",
+    metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("source", sa.Text, nullable=False),  # sheet | csv
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("created_by", sa.Text, nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("applied_by", sa.Text),
+    sa.Column("applied_at", sa.DateTime(timezone=True)),
+    sa.Column("summary", sa.JSON),
+)
+
+# 1 行ごとの読み取り結果。個人情報を含むので、確定・期限切れのあとは data / raw / matches を消す
+import_rows = sa.Table(
+    "import_rows",
+    metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("import_id", sa.Integer, sa.ForeignKey("imports.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("row_number", sa.Integer, nullable=False),
+    sa.Column("kind", sa.Text, nullable=False),  # new | update | unchanged | conflict | duplicate | error
+    sa.Column("data", sa.JSON),  # 検証・正規化した入力 (EntryInput)
+    sa.Column("raw", sa.JSON),  # 読み取ったままの値 (エラーの表示用)
+    sa.Column("entry_id", sa.Integer),  # 更新・競合の相手 / 重複のいちばん近い相手
+    sa.Column("version", sa.Integer),  # 更新するときに想定する version
+    sa.Column("matches", sa.JSON),  # 重複の候補
+    sa.Column("default_action", sa.Text),  # create | update | skip | NULL (人が選ぶ)
+    sa.Column("decision", sa.Text),
+    sa.Column("message", sa.Text),  # エラーの理由・注意 (個人情報を含めない)
+)

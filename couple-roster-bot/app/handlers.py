@@ -12,6 +12,7 @@ from app import roster
 from app.config import Settings
 from app.dedupe import LEVEL_LABEL
 from app.deps import Deps
+from app.importer.service import Prepared, PrepareStatus, prepare_sheet
 from app.line.events import LineEvent
 from app.line.messages import (
     duplicate_bubble,
@@ -38,6 +39,7 @@ HELP_TEXT = (
     "　　夫側・妻側で絞る\n"
     "・重複 … 同じ人が二重に登録されていないか調べる\n"
     "・書き出し … 全員をスプレッドシートに書き出す（年賀状ソフトへの読み込みにも）\n"
+    "・取り込み … スプレッドシートで直した行・足した行を、確認してから名簿に入れる\n"
     "・使い方 … この説明"
 )
 
@@ -173,14 +175,75 @@ def export_messages(result: ExportResult) -> list[dict[str, Any]]:
                 text(
                     "⚠️ スプレッドシートに、まだ名簿に入っていない変更があります: "
                     + describe(result.pending)
-                    + "\n\n書き出すとこの変更は消えます。シートからの取り込みは準備中なので、"
-                    "要る変更はフォームで入れてください。\n"
+                    + "\n\n先に「取り込み」で名簿に入れてください。"
                     "変更を捨てて書き出すときは「書き出し 上書き」と送ってください。\n"
                     + result.url,
-                    [message_item("書き出し 上書き", "書き出し 上書き")],
+                    [message_item("取り込み", "取り込み"), message_item("書き出し 上書き", "書き出し 上書き")],
                 )
             ]
     return [text("⚠️ " + (result.error or "書き出しに失敗しました。"))]
+
+
+IMPORT_LABELS = (
+    ("new", "新規"),
+    ("update", "更新"),
+    ("duplicate", "重複の疑い"),
+    ("conflict", "競合（名簿を優先）"),
+    ("error", "エラー"),
+    ("unchanged", "変更なし"),
+)
+
+
+def import_summary(summary: dict[str, int]) -> str:
+    return "・".join(f"{label} {summary.get(key, 0)}" for key, label in IMPORT_LABELS if summary.get(key, 0))
+
+
+def import_messages(prepared: Prepared, settings: Settings) -> list[dict[str, Any]]:
+    match prepared.status:
+        case PrepareStatus.NOT_CONFIGURED:
+            return [text(EXPORT_NOT_CONFIGURED)]
+        case PrepareStatus.SHARED_TOO_WIDELY:
+            return [
+                text(
+                    "⚠️ スプレッドシートの共有が広すぎるので、取り込みを止めました。\n"
+                    + "\n".join(f"・{p}" for p in prepared.problems)
+                )
+            ]
+        case PrepareStatus.EMPTY | PrepareStatus.INVALID_TABLE | PrepareStatus.ERROR:
+            return [text("⚠️ " + prepared.message)]
+    summary = import_summary(prepared.summary)
+    if not prepared.has_changes:
+        return [text(f"スプレッドシートに、名簿に入れる変更はありませんでした（{summary}）。")]
+    url = settings.liff_url(f"?import={prepared.import_id}")
+    body = f"📥 スプレッドシートを読みました: {summary}\n"
+    if prepared.summary.get("needs_choice"):
+        body += f"扱いを選ぶ行が {prepared.summary['needs_choice']} 行あります。\n"
+    if url is None:
+        return [text(body + f"確定は CLI で: python -m app.cli import-apply {prepared.import_id}")]
+    body += "確認画面で中身を見て「確定」を押すと名簿に入ります（24 時間有効）。"
+    button = {k: v for k, v in uri_button("確認して取り込む", url, style="primary").items() if v is not None}
+    return [
+        text(body),
+        {
+            "type": "flex",
+            "altText": "取り込みの確認画面を開く",
+            "contents": {
+                "type": "bubble",
+                "size": "kilo",
+                "body": {"type": "box", "layout": "vertical", "contents": [button]},
+            },
+        },
+    ]
+
+
+def _import(ctx: Ctx) -> Later:
+    deps, by = ctx.deps, ctx.user_id
+
+    def later() -> list[dict[str, Any]]:
+        prepared = prepare_sheet(deps.engine, deps.sheets, deps.settings, by=by, clock=deps.clock)
+        return import_messages(prepared, deps.settings)
+
+    return Later(later)
 
 
 def _export(ctx: Ctx, force: bool) -> Later:
@@ -206,6 +269,8 @@ def run(ctx: Ctx, command: cmd.Command) -> Result:
             return _duplicates(ctx)
         case cmd.Export(force=force):
             return _export(ctx, force)
+        case cmd.Import():
+            return _import(ctx)
         case cmd.Invalid(message=message):
             return [text(message)]
         case cmd.Help() | cmd.Unknown():
