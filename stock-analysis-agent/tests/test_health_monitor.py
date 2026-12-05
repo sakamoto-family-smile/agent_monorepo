@@ -183,3 +183,52 @@ async def test_pinger_does_not_log_url_on_error(caplog):
 
 def test_pinger_is_disabled_without_base():
     assert make_pinger("") is None
+
+
+# --- 多段の絞り込み (PROPOSAL-0020 PR6) ---
+
+
+def test_weekly_freshness_check_allows_first_week_and_one_missed_retry():
+    assert hm.weekly_freshness_check("screen:stage2", NOW, None).ok
+    assert hm.weekly_freshness_check("screen:stage2", NOW, NOW - timedelta(days=7, hours=20)).ok
+    stale = hm.weekly_freshness_check("screen:stage2", NOW, NOW - timedelta(days=9))
+    assert not stale.ok and stale.detail == "最終成功 216 時間前"
+
+
+async def test_collect_checks_watch_funnel_jobs_and_stage1_coverage(monkeypatch):
+    from services import screening_repo
+
+    async def latest_run(stage):
+        return {"base_date": "2026-11-13", "n_universe": 1000, "n_scored": 850}
+
+    for key, value in {
+        "edinet_schedule_enabled": False, "backup_enabled": False, "public_base_url": "", "llm_gateway_url": "",
+        "screen_stage1_enabled": True, "screen_fundamentals_enabled": True,
+        "screen_stage2_enabled": True, "screen_stage3_enabled": True,
+    }.items():
+        monkeypatch.setattr(config.settings, key, value)
+    monkeypatch.setattr(screening_repo, "latest_run", latest_run)
+    last = {"screen_stage1": NOW, "fundamentals": NOW - timedelta(hours=30), "screen_stage2": None,
+            "screen_stage3": NOW - timedelta(days=10)}
+
+    async with _client(lambda r: httpx.Response(200)) as c:
+        checks = await hm.collect_checks(now=NOW, last_success=last.get, consecutive_failures=0, client=c)
+
+    by_key = {c.key: c for c in checks}
+    assert list(by_key) == [
+        "screen:stage1", "screen:coverage", "screen:fundamentals", "screen:stage2", "screen:stage3", "analysis"
+    ]
+    assert by_key["screen:stage1"].ok and by_key["screen:stage2"].ok
+    assert not by_key["screen:fundamentals"].ok and not by_key["screen:stage3"].ok
+    assert not by_key["screen:coverage"].ok and by_key["screen:coverage"].detail == "2026-11-13: 850/1000 銘柄 (85%)"
+
+
+async def test_collect_checks_skip_funnel_items_by_default(monkeypatch):
+    for key in ("screen_stage1_enabled", "screen_fundamentals_enabled", "screen_stage2_enabled", "screen_stage3_enabled"):
+        monkeypatch.setattr(config.settings, key, False)
+    for key, value in {"edinet_schedule_enabled": False, "backup_enabled": False, "public_base_url": "",
+                       "llm_gateway_url": ""}.items():
+        monkeypatch.setattr(config.settings, key, value)
+    async with _client(lambda r: httpx.Response(200)) as c:
+        checks = await hm.collect_checks(now=NOW, last_success=lambda j: None, consecutive_failures=0, client=c)
+    assert [c.key for c in checks] == ["analysis"]

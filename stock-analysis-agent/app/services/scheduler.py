@@ -14,6 +14,8 @@ GCP では Cloud Run Job + Scheduler を使うので、どのジョブも既定�
 - fundamentals  毎日 FUNDAMENTALS_TIME (JST)。段 1 の版 2 に使う決算の数字を EDINET から読む (PROPOSAL-0020 PR3)
 - screen_stage2 毎週 SCREEN_STAGE2_WEEKDAY の SCREEN_STAGE2_TIME (JST)。段 1 の上位と対照を軽い LLM で点数付け (PR4)
 - screen_stage3 毎週 SCREEN_STAGE3_WEEKDAY の SCREEN_STAGE3_TIME (JST)。段 2 の上位と対照を詳細レポートで分析 (PR5)
+- weekly_picks  毎週 SCREEN_STAGE3_WEEKDAY の WEEKLY_PICKS_TIME (JST)。段 3 の上位を「今週の注目銘柄」として送る (PR6)
+- watchlist_alert 毎週 WATCHLIST_ALERT_WEEKDAY の WATCHLIST_ALERT_TIME (JST)。マイリストの段 1 の順位の急変を分析して送る (PR6)
 
 日次ジョブは再起動をまたいで最終成功時刻を SCHEDULER_STATE_PATH に残し、止まっている間に
 過ぎた回は起動後すぐ 1 回実行する。失敗したら RETRY_DELAY 後にやり直す。
@@ -250,6 +252,47 @@ async def _screen_stage3_job() -> None:
     logger.info("screen stage3 job: %s", await run_stage3())
 
 
+async def _weekly_picks_job() -> None:
+    """段 3 の新しい回を「今週の注目銘柄」として送る。まだなければ例外にして 1 時間後にやり直す。
+
+    送った回は SCHEDULER_STATE とは別に残し、同じ回を 2 度送らない。
+    """
+    from agents.screening import delivery
+    from services import line_handler
+    from services.line_client import get_line_bot_client
+
+    if not config.settings.screen_stage3_enabled:
+        logger.warning("weekly picks: SCREEN_STAGE3_ENABLED=false なので送りません")
+        return
+    picks = await delivery.weekly_picks()
+    if picks is None or not picks.picks:
+        raise RuntimeError("今週の注目銘柄: 段 3 の新しい回がまだありません")
+    sent_path = Path(config.settings.data_dir) / "weekly_picks_sent.json"
+    try:
+        last_sent = json.loads(sent_path.read_text(encoding="utf-8")).get("run_id")
+    except (OSError, ValueError):
+        last_sent = None
+    if last_sent == picks.run_id:
+        logger.info("weekly picks: run %s was already sent", picks.run_id)
+        return
+    client = get_line_bot_client()
+    if client is None:
+        raise RuntimeError("今週の注目銘柄: LINE が設定されていません")
+    deps = line_handler.HandlerDeps(line_client=client, schedule_background=lambda f: None)
+    n = await line_handler.push_weekly_picks(deps, picks)
+    if n == 0:
+        raise RuntimeError("今週の注目銘柄: だれにも送れませんでした")
+    sent_path.parent.mkdir(parents=True, exist_ok=True)
+    sent_path.write_text(json.dumps({"run_id": picks.run_id, "base_date": picks.base_date}), encoding="utf-8")
+    logger.info("weekly picks: sent run %s to %d users", picks.run_id, n)
+
+
+async def _watchlist_alert_job() -> None:
+    from agents.screening.watch import run_watchlist_alerts
+
+    logger.info("watchlist alert job: %s", await run_watchlist_alerts())
+
+
 async def _backup_job() -> None:
     from services.backup import run_backup
 
@@ -344,6 +387,27 @@ def build_scheduler() -> Scheduler | None:
                 _screen_stage3_job,
                 daily_at=parse_hhmm(s.screen_stage3_time),
                 weekday=s.screen_stage3_weekday,
+                ping=False,
+            )
+        )
+    if s.weekly_picks_user_id_list:
+        jobs.append(
+            Job(
+                "weekly_picks",
+                _weekly_picks_job,
+                daily_at=parse_hhmm(s.weekly_picks_time),
+                weekday=s.screen_stage3_weekday,
+                ping=False,
+            )
+        )
+    if s.watchlist_alert_enabled:
+        # 詳細レポートを数件流す。利用者の分析と同じ同時実行の枠を使う
+        jobs.append(
+            Job(
+                "watchlist_alert",
+                _watchlist_alert_job,
+                daily_at=parse_hhmm(s.watchlist_alert_time),
+                weekday=s.watchlist_alert_weekday,
                 ping=False,
             )
         )

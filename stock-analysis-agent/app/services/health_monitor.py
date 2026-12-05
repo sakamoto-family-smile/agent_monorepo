@@ -10,6 +10,8 @@ Mac 自体の停止は内側からは分からないので、Healthchecks.io へ
 - funnel        PUBLIC_BASE_URL 経由で /api/line/webhook に届かない (外から LINE が届くかの確認)
 - analysis      分析が ANALYSIS_FAILURE_THRESHOLD 回続けて失敗している
 - llm-gateway   LLM gateway (LiteLLM) が応答しない (PROPOSAL-0014。止まると分析がすべて失敗する)
+- screen:*      多段の絞り込み (PROPOSAL-0020) の定期処理の途絶。毎日の段 1・決算の数字は STALE_AFTER、
+                毎週の段 2・段 3 は STALE_AFTER_WEEKLY。段 1 は点数を付けられた銘柄の割合も見る
 """
 
 from __future__ import annotations
@@ -28,6 +30,9 @@ from services.backup import list_backups
 logger = logging.getLogger(__name__)
 
 STALE_AFTER = timedelta(hours=26)  # 日次ジョブ 1 回分の遅れまでは許す
+STALE_AFTER_WEEKLY = timedelta(days=8)  # 週次ジョブ 1 回分 + 再試行の遅れまでは許す
+# 段 1 で点数を付けられた銘柄がユニバースのこの割合を下回ったら知らせる (§5.1。株価の取得失敗など)
+STAGE1_MIN_COVERAGE = 0.90
 ANALYSIS_FAILURE_THRESHOLD = 3
 FUNNEL_TIMEOUT_SECONDS = 10.0
 
@@ -49,6 +54,25 @@ def _age_detail(now: datetime, last: datetime | None) -> str:
 def freshness_check(key: str, now: datetime, last: datetime | None) -> Check:
     ok = last is not None and now - last <= STALE_AFTER
     return Check(key, ok, _age_detail(now, last))
+
+
+def weekly_freshness_check(key: str, now: datetime, last: datetime | None) -> Check:
+    """毎週のジョブの途絶。有効にした直後は最初の予定時刻まで成功がないので、記録なしは異常にしない。"""
+    if last is None:
+        return Check(key, True, "まだ実行なし")
+    return Check(key, now - last <= STALE_AFTER_WEEKLY, _age_detail(now, last))
+
+
+async def stage1_coverage_check() -> Check | None:
+    """段 1 の最新の回で、点数を付けられた銘柄の割合。回がなければ None。"""
+    from services import screening_repo
+
+    run = await screening_repo.latest_run(1)
+    if run is None or not run.get("n_universe"):
+        return None
+    share = run["n_scored"] / run["n_universe"]
+    detail = f"{run['base_date']}: {run['n_scored']}/{run['n_universe']} 銘柄 ({share:.0%})"
+    return Check("screen:coverage", share >= STAGE1_MIN_COVERAGE, detail)
 
 
 def backup_check(now: datetime, backup_dir: Path) -> Check:
@@ -101,6 +125,21 @@ async def collect_checks(
         checks.append(await funnel_check(s.public_base_url, client))
     if s.llm_gateway_url:
         checks.append(await gateway_check(s.llm_gateway_url, client))
+    if s.screen_stage1_enabled:
+        checks.append(freshness_check("screen:stage1", now, last_success("screen_stage1")))
+        try:
+            coverage = await stage1_coverage_check()
+        except Exception:
+            logger.exception("stage1 coverage check failed")
+            coverage = None
+        if coverage is not None:
+            checks.append(coverage)
+    if s.screen_fundamentals_enabled:
+        checks.append(freshness_check("screen:fundamentals", now, last_success("fundamentals")))
+    if s.screen_stage2_enabled:
+        checks.append(weekly_freshness_check("screen:stage2", now, last_success("screen_stage2")))
+    if s.screen_stage3_enabled:
+        checks.append(weekly_freshness_check("screen:stage3", now, last_success("screen_stage3")))
     checks.append(analysis_check(consecutive_failures))
     return checks
 
@@ -158,5 +197,7 @@ __all__ = [
     "freshness_check",
     "funnel_check",
     "gateway_check",
+    "stage1_coverage_check",
     "transitions",
+    "weekly_freshness_check",
 ]

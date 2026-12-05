@@ -180,6 +180,10 @@ async def latest_run(stage: int) -> dict[str, Any] | None:
         run = await session.scalar(
             select(ScreenRun).where(ScreenRun.stage == stage).order_by(ScreenRun.base_date.desc(), ScreenRun.id.desc())
         )
+    return _run_dict(run)
+
+
+def _run_dict(run: ScreenRun | None) -> dict[str, Any] | None:
     if run is None:
         return None
     return {
@@ -188,7 +192,30 @@ async def latest_run(stage: int) -> dict[str, Any] | None:
         "version": run.version,
         "base_date": run.base_date,
         "universe_version": run.universe_version,
+        "n_universe": run.n_universe,
+        "n_scored": run.n_scored,
+        "source_run_id": run.source_run_id,
+        "created_at": run.created_at,
     }
+
+
+async def get_run(run_id: int) -> dict[str, Any] | None:
+    """回の id から回 (点数は含めない)。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        return _run_dict(await session.get(ScreenRun, run_id))
+
+
+async def latest_run_between(stage: int, start: str, end: str) -> dict[str, Any] | None:
+    """基準日が ``start`` 以上 ``end`` 以下の ``stage`` の回のうち、いちばん新しいもの (前週の回を探す用)。"""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        run = await session.scalar(
+            select(ScreenRun)
+            .where(ScreenRun.stage == stage, ScreenRun.base_date >= start, ScreenRun.base_date <= end)
+            .order_by(ScreenRun.base_date.desc(), ScreenRun.id.desc())
+        )
+    return _run_dict(run)
 
 
 async def runs_from_source(stage: int, source_run_id: int) -> bool:
@@ -217,6 +244,8 @@ async def load_scores(run_id: int) -> list[dict[str, Any]]:
             "control": bool(r.control),
             "sector33": r.sector33,
             "factors": json.loads(r.factors) if r.factors else None,
+            "reason": r.reason,
+            "prev_rank": r.prev_rank,
         }
         for r in rows
     ]

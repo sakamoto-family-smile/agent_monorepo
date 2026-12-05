@@ -53,8 +53,10 @@ from services.line_flex import (
     analysis_summary_bubble,
     funds_ranking_carousel,
     screener_ranking_carousel,
+    stored_screen_carousel,
     ticker_candidates_bubble,
     watchlist_bubble,
+    weekly_picks_carousel,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,10 +98,18 @@ def _help_text() -> str:
         "  ・削除 7203.T — マイリストから削除\n"
         "  ・マイリスト — 一覧を表示\n"
         "  ・スクリーニング マイ — マイリストをスクリーニング\n"
-        "■ その他\n"
+        + _picks_help()
+        + "■ その他\n"
         "  ・ID — 自分のユーザーID を表示 (利用登録用)\n\n"
         "※ 投資判断はご自身の責任でお願いします。"
     )
+
+
+def _picks_help() -> str:
+    # PROPOSAL-0020 PR6: 「今週の注目銘柄」は送る相手を決めたときだけ案内する
+    if not config.settings.weekly_picks_user_id_list:
+        return ""
+    return "■ 今週の注目銘柄 (希望者のみ)\n  ・注目銘柄 — 直近の注目銘柄を表示\n"
 
 
 UNKNOWN_HINT = "認識できない入力でした。「ヘルプ」と送るとコマンド一覧を表示します。"
@@ -248,6 +258,8 @@ _WATCHLIST_SHOW_TOKENS = {"マイリスト", "リスト", "watchlist", "お気�
 # LINE アプリでは Messaging API の userId をユーザー本人が確認できないため、
 # Bot にこのコマンドを送ってもらい、返ってきた ID を管理者へ伝えてもらう。
 _WHOAMI_TOKENS = {"id", "ユーザーid", "userid", "whoami", "登録"}
+# PROPOSAL-0020 PR6: 今週の注目銘柄
+_PICKS_TOKENS = {"注目銘柄", "今週の注目銘柄", "注目", "picks"}
 
 WHOAMI_TEMPLATE = (
     "🪪 あなたのユーザーID:\n{user_id}\n\n"
@@ -327,6 +339,10 @@ async def _handle_text(event: LineTextEvent, deps: HandlerDeps) -> None:
 
     if cmd in _WATCHLIST_SHOW_TOKENS or cmd_lower in _WATCHLIST_SHOW_TOKENS:
         await _cmd_watchlist_show(event, deps)
+        return
+
+    if cmd in _PICKS_TOKENS or cmd_lower in _PICKS_TOKENS:
+        await _cmd_picks(event, deps)
         return
 
     await deps.line_client.reply_text(reply_token=event.reply_token, text=UNKNOWN_HINT)
@@ -416,6 +432,12 @@ async def _cmd_screen(
             )
             return
 
+    # PROPOSAL-0020 PR6: SCREENER_SOURCE=scores なら、日本株とマイリストは保存した段 1 の点数を返す。
+    # 新しい回がない・読めないときは、今までどおりその場で取得する
+    if config.settings.screener_source == "scores" and market in ("JP", "MY"):
+        if await _reply_stored_screen(market, tickers, event, deps):
+            return
+
     req = ScreenerRequest(market=market, top_n=10, tickers=tickers)
     try:
         result = await run_screener(req)
@@ -454,6 +476,86 @@ async def _cmd_screen(
         flex_contents=flex,
         alt_text=alt_text,
     )
+
+
+async def _reply_stored_screen(
+    market: str, tickers: list[str] | None, event: LineTextEvent, deps: HandlerDeps
+) -> bool:
+    """保存した段 1 の点数で返す。返せたら True (返せなければ呼び出し側がその場の取得に戻す)。"""
+    from agents.screening import delivery
+
+    try:
+        if market == "MY":
+            screen = await delivery.stored_watchlist(tickers or [])
+            title = "マイリストの数値の点数の順位"
+        else:
+            screen = await delivery.stored_screen(top_n=10)
+            title = "日本株 約1000銘柄の数値の点数 上位10"
+    except Exception:
+        logger.exception("stored screen failed; falling back to live screener")
+        return False
+    if screen is None or not screen.items:
+        return False
+    text = delivery.format_screen_text(screen, title=title)
+    await _reply_flex_or_text(
+        deps,
+        reply_token=event.reply_token,
+        fallback_text=text,
+        flex_contents=stored_screen_carousel(screen, title=title),
+        alt_text=f"{title} (基準日 {screen.base_date})",
+    )
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 今週の注目銘柄 (PROPOSAL-0020 PR6)
+# ---------------------------------------------------------------------------
+
+PICKS_NOT_ALLOWED_TEXT = (
+    "「今週の注目銘柄」は、受け取りを希望した方だけが使えます。希望する場合は管理者に伝えてください。"
+)
+PICKS_EMPTY_TEXT = "今週の注目銘柄はまだありません。毎週土曜の昼ごろに更新します。"
+
+
+def _picks_messages(picks) -> tuple[str, dict, str]:
+    """(テキスト, Flex, alt_text)。レポートの全文は media に置いてボタンで開けるようにする。"""
+    from agents.screening import delivery
+
+    urls = {p.ticker: (store_report_html(p.report_text) if p.report_text else None) for p in picks.picks}
+    text = delivery.format_picks_text(picks)
+    flex = weekly_picks_carousel(picks, report_urls=urls)
+    return text, flex, f"今週の注目銘柄 (基準日 {picks.base_date})"
+
+
+async def _cmd_picks(event: LineTextEvent, deps: HandlerDeps) -> None:
+    from agents.screening import delivery
+
+    if event.line_user_id not in config.settings.weekly_picks_user_id_list:
+        await deps.line_client.reply_text(reply_token=event.reply_token, text=PICKS_NOT_ALLOWED_TEXT)
+        return
+    try:
+        picks = await delivery.weekly_picks()
+    except Exception:
+        logger.exception("weekly picks failed")
+        picks = None
+    if picks is None or not picks.picks:
+        await deps.line_client.reply_text(reply_token=event.reply_token, text=PICKS_EMPTY_TEXT)
+        return
+    text, flex, alt = _picks_messages(picks)
+    await _reply_flex_or_text(deps, reply_token=event.reply_token, fallback_text=text, flex_contents=flex, alt_text=alt)
+
+
+async def push_weekly_picks(deps: HandlerDeps, picks) -> int:
+    """「今週の注目銘柄」を送る相手全員に Push する。送れた人数を返す。"""
+    text, flex, alt = _picks_messages(picks)
+    sent = 0
+    for user_id in config.settings.weekly_picks_user_id_list:
+        try:
+            await _push_flex_or_text(deps, to=user_id, fallback_text=text, flex_contents=flex, alt_text=alt)
+            sent += 1
+        except Exception:
+            logger.exception("failed to push weekly picks")
+    return sent
 
 
 # ---------------------------------------------------------------------------
@@ -755,6 +857,21 @@ async def run_and_deliver_analysis(
         logger.exception("analyze failed for %s", target)
         raise
     await _deliver_analysis(deps, to=to, result=result)
+    await _push_screen_note(deps, to=to, ticker=result.ticker)
+
+
+async def _push_screen_note(deps: HandlerDeps, *, to: str, ticker: str) -> None:
+    """PROPOSAL-0020 PR6: 日本株の分析に、段 1 の順位と主な因子を添える (ANALYSIS_SCREEN_NOTE_ENABLED)。"""
+    if not config.settings.analysis_screen_note_enabled or not ticker.upper().endswith(".T"):
+        return
+    try:
+        from agents.screening import delivery
+
+        note = await delivery.screen_note(ticker)
+        if note:
+            await deps.line_client.push_text(to=to, text=note)
+    except Exception:
+        logger.exception("screen note failed (continuing)")
 
 
 async def push_analysis_failure(deps: HandlerDeps, *, to: str, target: str, reason: str) -> None:
@@ -834,6 +951,10 @@ async def _deliver_analysis(
             logger.exception("push_image failed (continuing)")
 
 
+# マイリストの見張り (PROPOSAL-0020 PR6) から使う
+deliver_analysis = _deliver_analysis
+
+
 # ---------------------------------------------------------------------------
 # 標準 analyze runner (orchestrator の SSE ストリームを集約してテキスト化)
 # ---------------------------------------------------------------------------
@@ -841,11 +962,17 @@ async def _deliver_analysis(
 
 async def _default_analyze_runner(req: AnalysisRequest) -> AnalyzeResult:
     """run_analysis のイベントストリームから本文・銘柄情報・チャートパスを集約する。"""
+    return await analyze_with_context(req, None)
+
+
+async def analyze_with_context(req: AnalysisRequest, context) -> AnalyzeResult:
+    """``context`` (orchestrator.AnalysisContext。None なら利用者の分析) を付けて分析し、配信の素材にまとめる。"""
     parts: list[str] = []
     ticker = req.query
     company_name: str | None = None
     chart_path: str | None = None
-    async for event in run_analysis(req):
+    stream = run_analysis(req) if context is None else run_analysis(req, context)
+    async for event in stream:
         et = event.get("type") if isinstance(event, dict) else None
         if et == "report_complete":
             ticker = event.get("ticker", ticker)

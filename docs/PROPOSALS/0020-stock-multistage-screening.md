@@ -5,9 +5,9 @@
 | **Status** | Implementing |
 | **Author** | @sakamoto-family-smile |
 | **Created** | 2026-11-29 |
-| **Updated** | 2026-12-02 |
+| **Updated** | 2026-12-06 |
 | **Target** | stock-analysis-agent + llm-gateway（llm-eval） |
-| **Related PRs** | #298, #300, #303, #305, #307, #313 |
+| **Related PRs** | #298, #300, #303, #305, #307, #313, #315 |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
@@ -280,6 +280,24 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | マイリストの見張り | マイリストの銘柄の段 1 の順位が、前週から 30% 以上動いたら詳細に分析して知らせる。1 人あたり週 3 件まで | 希望者だけ |
 | 分析への添え書き | 利用者が分析を頼んだ銘柄のレポートに、段 1 の順位と主な因子を決まった文で添える | 設定で入れる（0019 の段階 1 と同じ扱い） |
 
+PR6 での形（どれも既定は今までどおり）:
+
+- 「スクリーニング」「スクリーニング JP」「スクリーニング マイ」は `SCREENER_SOURCE=scores` で保存した段 1 の回を返す。米国株・ALL・GROWTH は今までどおりその場で取得する。段 1 の回が `SCREENER_MAX_AGE_DAYS`（4 日）より古い・ないときも、その場の取得に戻す。因子の内訳は、その回の全銘柄の中で上位 30% に入った因子を「値動きが小さい（上位 8%）」の形で 2 つまで出す
+- 「今週の注目銘柄」は `WEEKLY_PICKS_USER_IDS` の人にだけ、段 3 の曜日の `WEEKLY_PICKS_TIME`（13:00。段 3 が長引いたら 1 時間ごとにやり直す）に送り、同じ人は「注目銘柄」でいつでも見られる。段 3 の上位（対照は入れない）を、判断・選ばれた理由（段 1 の強い因子と段 2 の理由）・レポートの全文へのボタンと一緒に出す。毎回「機械的な絞り込みの結果で、投資助言・売買の推奨ではない。各段が効いているかは検証中」と書く。段ごとの成績（偶然と区別できるか）は llm-eval の週次まとめ（管理者向け）に出し、利用者向けには数字を出さない（週ごとの数字は区間が広く、誤って受け取られやすいため）
+- マイリストの見張りは、`WATCHLIST_ALERT_ENABLED` に加えて `WATCHLIST_ALERT_USER_IDS`（希望者）を決めたときだけ動く。毎週土曜 07:00 に段 1 の最新の回と、基準日が 7〜14 日前の回を比べ、上位からの割合が 0.30 以上動いた銘柄を、1 人週 3 件・全体で 6 銘柄まで詳細に分析して送る（同じ銘柄は 1 回だけ分析して、入れている人全員に送る）。run_kind は `watch`（点数が大きく動いた銘柄だけを選ぶので、利用者の分析 `user` の精度の集計・仮想売買には入れない）
+- 分析への添え書きは `ANALYSIS_SCREEN_NOTE_ENABLED` で、利用者の日本株の分析を送った後に、段 1 の順位と強い因子を別のメッセージで送る（レポートの本文には入れない。本文の数値の検査に混ざらないように）
+- 監視（§5.1）: backend の死活監視に、段 1・決算の数字（毎日、26 時間）と段 2・段 3（毎週、8 日）の途絶と、段 1 で点数を付けられた銘柄が 90% を下回ったことを足した（llm-eval ではなく backend で見る。どれも backend の定期処理なので）
+
+#### 有効にする順番（本番）
+
+1. **gateway**: `llm-gateway/litellm/config.yaml` の別名 `stock-screen`・`stock-eval-light` を読み込ませるため、gateway（LiteLLM）を再起動する。段 2 の予算を分けたキーを `make screen-key ENV_FILE=…` で出し、エージェントの env に `SCREEN_LLM_GATEWAY_KEY` として入れる（段 3 はパネル用の `PANEL_LLM_GATEWAY_KEY`）
+2. **決算の数字を先にそろえる**: `EDINET_API_KEY` を入れて `SCREEN_FUNDAMENTALS_ENABLED=true`。毎晩の取り込みに任せるか、`python -m batch.fundamentals_etl` で上限を上げて流し、ユニバースの 8 割以上に数字がそろうまで待つ（そろう前に版 2 を使うと、警告がログに出る）
+3. **段 1**: `SCREEN_STAGE1_ENABLED=true`、llm-eval の `EVAL_SCREEN_ENABLED=true`。数日流して、死活監視の `screen:coverage` が正常なこと、llm-eval に段 1 の回が入ることを確かめる
+4. **段 2**: `SCREEN_STAGE2_ENABLED=true`。最初の土曜に 120 件の点数が付き、費用が週 0.3 USD ほどに収まることを確かめる
+5. **段 3**: `SCREEN_STAGE3_ENABLED=true`（`PANEL_ENABLED` と同じ予算のキー）。最初の土曜に 15 件のレポートと B3 の順位がそろうことを確かめる。llm-eval の週次まとめに段ごとの上乗せが出始める（`EVAL_FUNNEL_MARGIN`）。必要なら `SHORT_VERDICT_ENABLED`・`EVAL_RESID_ENABLED`・`EVAL_SIM_ENABLED` も
+6. **LINE**: `SCREENER_SOURCE=scores`、`WEEKLY_PICKS_USER_IDS`（最初は管理者だけ）、`ANALYSIS_SCREEN_NOTE_ENABLED=true`、`WATCHLIST_ALERT_ENABLED=true` と `WATCHLIST_ALERT_USER_IDS`（希望者）
+7. **戻すとき**: 上の設定を外して backend を再起動すれば、LINE は今までどおりの動きに戻る（保存した点数はそのまま残る）
+
 ### 4.7 主要モジュール
 
 | 追加・変更 | 内容 |
@@ -345,9 +363,12 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | `BACKFILL_MODEL_CUTOFF` | `2026-06-30` | 分析に使うモデルの学習の締め切り。`BACKFILL_FROM` は、その翌月を余裕に取った次の月の 1 日以降（2026-08-01）にする。llm-eval の設定 |
 | `BACKFILL_ENABLED` / `BACKFILL_MIN_AS_OF` | `false` / `2026-08-01` | エージェントの `POST /internal/backfill`・`POST /internal/cutoff-probe` を出すか、と受け付ける最も古い基準日 |
 | `EVAL_RESID_ENABLED` | `false` | 個別部分（B1）を毎日の採点で計算する。約 3,700 銘柄の日足（過去の検証と同じ保存）を使う。llm-eval の設定 |
-| `SCREENER_SOURCE` | `live` | `scores` にすると「スクリーニング」が保存した点数を返す |
-| `WEEKLY_PICKS_USER_IDS` | 空 | 「今週の注目銘柄」を送る相手 |
-| `WATCHLIST_ALERT_ENABLED` | `false` | マイリストの見張り |
+| `SCREENER_SOURCE` / `SCREENER_MAX_AGE_DAYS` | `live` / `4` | `scores` にすると「スクリーニング」（日本株・マイ）が保存した段 1 の点数を返す。回がこの日数より古ければその場の取得に戻す（PR6） |
+| `WEEKLY_PICKS_USER_IDS` / `WEEKLY_PICKS_TIME` | 空 / `13:00` | 「今週の注目銘柄」を送る相手と時刻（段 3 の曜日）。空なら送らず、「注目銘柄」コマンドも使えない（PR6） |
+| `WATCHLIST_ALERT_ENABLED` / `WATCHLIST_ALERT_USER_IDS` | `false` / 空 | マイリストの見張りと、その対象（希望者）（PR6） |
+| `WATCHLIST_ALERT_WEEKDAY` / `WATCHLIST_ALERT_TIME` / `WATCHLIST_ALERT_MOVE` | `5`（土） / `07:00` / `0.30` | 見張りの曜日と時刻、知らせる順位（上位からの割合）の動き（PR6） |
+| `WATCHLIST_ALERT_MAX_PER_USER` / `WATCHLIST_ALERT_MAX_ANALYSES` | `3` / `6` | 1 人あたり週に知らせる件数と、1 回に詳細に分析する銘柄の数（費用の上限）（PR6） |
+| `ANALYSIS_SCREEN_NOTE_ENABLED` | `false` | 利用者の日本株の分析の後に、段 1 の順位と強い因子を送る（PR6） |
 
 ---
 
@@ -424,6 +445,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 2026-12-05 | PR3 の修正 | 版 2 で決算の数字のない銘柄が、値動きの因子だけの平均で上位に浮く問題を直した。決算の 5 因子は、値がなければ業種の中の中立の順位（0.5）で埋めてから平均する（点数を付けるかどうかは埋める前の因子の数で決める）。値のそろった銘柄の点数は変わらないので、版は `s1-v2` のまま（版 2 は既定で無効で、本番ではまだ有効にしていない）。銘柄ごとの値のあった因子の数を、段 1 の点数の `factors` に `n_factors` として残す。PR3 の過去の検証の数字は埋める前のもの |
 | 2026-12-05 | PR4 | 段 2（`s2-v1`）: 毎週土曜 06:00 に、直近の段 1 の回の上位 100 と、選ばれなかった銘柄（101 位以下）から基準日で種を決めたランダムな対照 20 を、軽いモデル（gateway の別名 `stock-screen` → Claude Haiku 5.5、専用のキー `stock-analysis-screen` は `make screen-key`）で点数付けし、上位 10（同じ業種は 3 まで）に印を付ける。入力は段 1 の因子の値・直近の決算の数字・直近の有報の「事業等のリスク」「経営者による分析」の抜粋（各 2,500 字まで。PR3 の取り込みで cache した CSV の zip から読む。`edinet-client` に `parse_text_sections`）。段 1 の順位と対照かどうかはモデルに見せない（段 1 に引きずられないように）。印を付けるのは段 1 の上位からだけで、対照は採点のためだけに使う。Alembic `0009_screen_stage2`（`screen_runs.source_run_id`・`model`、`screen_scores.prev_rank`・`risks` を足すだけ）。llm-eval は段 2 の回を基準日の曜日によらず採点し、`screen_stats.detail.stage2` に段 1 の上位・対照の群の中の IC（`ic_within`）、同じ候補での段 1 の点数の IC、段 2 の上位 10 と段 1 の順位だけで選んだ 10 の超過の差（`lift`）、上位と対照の差を残す。`screen-summary` は段ごとに分けた。週次まとめへの段ごとの上乗せは PR5。実データ（2026-12-03 の段 1、候補 25 = 上位 20 + 対照 5）で 25 件を流し、約 1.5 分・0.05 USD（120 件なら週 0.25 USD ほど）。提案からの変更: 別名とキーの名前は提案どおり。`SCREEN_STAGE2_CONTROLS` / `SCREEN_STAGE2_TOP` / `SCREEN_STAGE2_WEEKDAY` / `SCREEN_STAGE2_TIME` / `SCREEN_STAGE2_MODEL` / `SCREEN_STAGE2_GATEWAY_MODEL` / `SCREEN_LLM_GATEWAY_KEY` を足した。点数は 0.1 刻みで頼む（試しに刻みを指定しないと 0.5 などに固まり、同点が多かった） |
 | 2026-12-05 | PR5 | 段 3（`s3-v1`）と段ごとの上乗せ。エージェント: 毎週土曜 10:00（固定パネル・再実行の後、同じロックで順に）に、直近の段 2 の上位 10 と、段 2 で選ばれなかった段 1 の上位（段 2 の中位・下位）から基準日で種を決めたランダムな対照 5 を、ふつうの詳細レポート（検索あり）で分析する（run_kind は `funnel` / `funnel_control`、`panel_version` に `s3-v1:<段 2 の回>`、キーは `PANEL_LLM_GATEWAY_KEY`、LINE には送らない）。続けて 3 回失敗したら残りは頼まず、失敗があれば回を保存せずに例外にし、再試行では印の付いたレポートのある銘柄を飛ばす。そろったら軽いモデルに 1 回だけ全件の順位を付けさせる（B3。対照かどうかと段 2 の順位は見せず、並びは種を決めて混ぜる。答えが崩れても回は保存）。点数は判断（強気 +1・中立 0・弱気 −1）に確信度の重み（0019 の long_only と同じ 1.0 / 0.6 / 0.3）、`factors` に段 2 の点数・B3 の点数（1 位 1、最下位 0）・レポートの ID。Alembic は足さない（レポートとの対応は `panel_version` と `factors.report_id`）。llm-eval: 段 3 の回の採点に `screen_stats.detail.stage3`（15 件の判断の IC、B3 の IC、同じ候補での段 2 の点数の IC、段 2 の上位を long_only で持った超過と等しい重みで持った超過の差 `lift`、上位 − 対照、強気 − 弱気）。仮想売買に `funnel_s1`（週の最後の営業日の段 1 の上位 20 を等しい重み、範囲 `screen_s1`）・`funnel_s2`（段 2 の上位、`screen_s2`）・`funnel_s3`（段 3 の上位のレポートを long_only、`funnel`。対照は売買しない）を足し、どれもパネルと同じく組に元本の 1/4。約定日のために `screen_run_info`（回の作られた時刻）を足した。C1 は正規の混合による常に有効な区間（Robbins の混合。分散は Newey–West のラグ 4 で置き換える近似、12 週で最も狭くなるように調整）、C2 は区間の下限が `−EVAL_FUNNEL_MARGIN`（0.5%）を上回れば「悪くない」。段の上乗せ（段 2 − 段 1、段 3 − 段 2。費用なしの 21 営業日の超過）に使い、週次まとめと `llm-eval funnel-summary` に出す。プロンプトやモデルの版の採用に C2 を使うのは、新旧比較を入れる 0018 PR5 で（関数は `llm_eval/seqtest.py`）。週次まとめは段 3 の分析の件数を出し、データ源の失敗・PSI には入れるが、判断の割合の検査には入れない（選ぶ銘柄が週ごとに変わるため）。実データでは、合成した段 1・2 の回（実在の 30 銘柄、基準日 2026-10-30）から上位 1・対照 1 を本物のモデルで分析し（1 件約 1 分、2 件で 0.44 USD）、B3 を 1 回、llm-eval の取り込み・段 3 の採点・`funnel-summary`・週次まとめ・`sim` まで通した。gateway のキーの予算が数 USD と小さいと、詳細レポートを数件流した後に軽い呼び出しが予算の事前確認で断られることがあった（本番のパネル用のキーは 50 USD なので影響は小さい） |
+| 2026-12-06 | PR6 | 運用への組み込み（§4.6 の「PR6 での形」と「有効にする順番」）。「スクリーニング」（日本株・マイ）を保存した段 1 の点数で返す（`SCREENER_SOURCE=scores`、古い・ないときはその場の取得に戻す）、「今週の注目銘柄」（`WEEKLY_PICKS_USER_IDS` の人に毎週送り、「注目銘柄」コマンドでも見られる）、マイリストの見張り（run_kind `watch`）、分析への添え書き（別のメッセージ）、backend の死活監視に段 1〜3 の途絶と段 1 の点数の割合。提案からの変更: マイリストの見張りの対象を `WATCHLIST_ALERT_USER_IDS` で決める（「希望者だけ」を設定で表すため）、上限を全体の分析の数（`WATCHLIST_ALERT_MAX_ANALYSES`）にも付けた。注目銘柄に段ごとの成績の数字は出さず、検証中であることを決まった文で書く（数字は llm-eval の週次まとめで管理者が見る）。§5.1 の監視は llm-eval の毎日の検査ではなく backend の死活監視で見る（段 1〜3 は backend の定期処理なので）。Alembic・llm-eval の変更はない |
 
 ### 実装の順番
 
