@@ -18,6 +18,10 @@ DEFAULT_BACKUP_KEEP = 14
 # 論理削除した人をこの日数のあとに物理削除する (フォームから戻せるのはこの間だけ)
 DEFAULT_PURGE_AFTER_DAYS = 30
 DEFAULT_IMPORT_MAX_ROWS = 1000
+# 写真の読み取り (PR5)。gateway のときは別名 (llm-gateway/litellm/config.yaml の roster-ocr) を呼ぶ
+DEFAULT_OCR_MODEL = "claude-sonnet-5-5"
+DEFAULT_OCR_GATEWAY_MODEL = "roster-ocr"
+DEFAULT_OCR_TIMEOUT_SECONDS = 120
 
 
 class ConfigError(ValueError):
@@ -87,6 +91,14 @@ class Settings:
     healthcheck_ping_url: str = ""
     # 1 回の取り込みの上限 (行)
     import_max_rows: int = DEFAULT_IMPORT_MAX_ROWS
+    # 写真 (年賀状・封筒・名刺) からの読み取り (PR5)。既定は無効
+    ocr_enabled: bool = False
+    # llm-gateway (LiteLLM) の URL とバーチャルキー。URL が空なら Anthropic に直接つなぐ
+    llm_gateway_url: str = ""
+    llm_gateway_key: str = ""
+    ocr_model: str = DEFAULT_OCR_MODEL
+    ocr_gateway_model: str = DEFAULT_OCR_GATEWAY_MODEL
+    ocr_timeout_seconds: int = DEFAULT_OCR_TIMEOUT_SECONDS
 
     @property
     def is_prod(self) -> bool:
@@ -151,4 +163,10 @@ class Settings:
             purge_after_days=_int(env, "PURGE_AFTER_DAYS", DEFAULT_PURGE_AFTER_DAYS, 1, 3650),
             healthcheck_ping_url=env.get("HEALTHCHECK_PING_URL", ""),
             import_max_rows=_int(env, "IMPORT_MAX_ROWS", DEFAULT_IMPORT_MAX_ROWS, 1, 10000),
+            ocr_enabled=_bool(env.get("OCR_ENABLED", "")),
+            llm_gateway_url=env.get("LLM_GATEWAY_URL", "").rstrip("/"),
+            llm_gateway_key=env.get("LLM_GATEWAY_KEY", ""),
+            ocr_model=env.get("OCR_MODEL") or DEFAULT_OCR_MODEL,
+            ocr_gateway_model=env.get("OCR_GATEWAY_MODEL") or DEFAULT_OCR_GATEWAY_MODEL,
+            ocr_timeout_seconds=_int(env, "OCR_TIMEOUT_SECONDS", DEFAULT_OCR_TIMEOUT_SECONDS, 10, 600),
         )

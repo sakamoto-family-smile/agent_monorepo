@@ -87,6 +87,10 @@
     .choices label { font-weight: 400; display: flex; align-items: center; gap: 4px; }
     .choices input { width: auto; }
     .sticky-actions { position: sticky; bottom: 0; background: linear-gradient(transparent, var(--paper) 30%); padding: 18px 0 8px; }
+    .ocr { border: 1px dashed var(--accent); background: var(--accent-soft); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 14px; font-size: 0.85rem; color: var(--accent-ink); }
+    .ocr p { margin: 0; }
+    .ocr select { margin-top: 8px; }
+    input.from-photo, textarea.from-photo { border-color: var(--accent); background: #fbfdfb; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -98,6 +102,12 @@
     </header>
 
     <div id="message" class="msg" role="status" aria-live="polite" hidden></div>
+
+    <section id="ocr" class="ocr" hidden aria-label="写真から読み取った内容">
+      <p>写真から読み取った内容を入れました。<strong>読み違いがないか確かめ、間柄を選んでから</strong>保存してください。保存するまで名簿は変わりません。</p>
+      <label for="ocr-person" hidden id="ocr-person-label">読み取った人</label>
+      <select id="ocr-person" hidden></select>
+    </section>
 
     <section id="import" hidden aria-labelledby="title">
       <p id="imp-summary" class="imp-summary"></p>
@@ -445,6 +455,46 @@
       }
     }
 
+    const OCR_FIELDS = ["name", "kana", "postal_code", "address1", "address2", "note"];
+    const ocr = { people: [] };
+
+    function fillPerson(i) {
+      const p = ocr.people[i];
+      if (!p) return;
+      for (const f of OCR_FIELDS) {
+        $(f).value = p[f] || "";
+        $(f).classList.toggle("from-photo", Boolean(p[f]));
+      }
+      hideMessage();
+      renderDuplicates([], false);
+    }
+
+    async function loadOcr(id, index) {
+      const res = await api("GET", "/ocr/" + id);
+      if (res.status !== 200) { show(res.data.message || "読み取り結果を読み込めませんでした。", "err"); return; }
+      ocr.people = res.data.people || [];
+      if (!ocr.people.length) { show("読み取れた人がいませんでした。手で入れてください。", "err"); return; }
+      const start = index >= 0 && index < ocr.people.length ? index : 0;
+      $("title").textContent = "写真から登録";
+      $("subtitle").textContent = res.data.draft.created_by + " が送った写真から読み取りました。";
+      $("ocr").hidden = false;
+      if (ocr.people.length > 1) {
+        const sel = $("ocr-person");
+        ocr.people.forEach((p, i) => {
+          const opt = document.createElement("option");
+          opt.value = String(i);
+          opt.textContent = p.label;
+          sel.appendChild(opt);
+        });
+        sel.value = String(start);
+        sel.hidden = false;
+        $("ocr-person-label").hidden = false;
+        sel.addEventListener("change", () => fillPerson(Number(sel.value)));
+      }
+      fillPerson(start);
+      $("relation").focus();
+    }
+
     async function main() {
       try {
         await liff.init({ liffId: LIFF_ID });
@@ -466,7 +516,9 @@
       const importId = params.get("import");
       if (importId && /^\d+$/.test(importId)) { await loadImport(Number(importId)); return; }
       const id = params.get("id");
+      const ocrId = params.get("ocr");
       if (id && /^\d+$/.test(id)) await loadEntry(Number(id));
+      else if (ocrId && /^\d+$/.test(ocrId)) await loadOcr(Number(ocrId), Number(params.get("p") || 0) || 0);
 
       $("zip-lookup").addEventListener("click", lookupAddress);
       for (const f of ["name", "kana", "postal_code", "address1", "relation"]) {

@@ -275,7 +275,7 @@ SQLAlchemy 2（同期）+ alembic。SQLite と Postgres の両方で同じマイ
 | `取り込み` | スプレッドシートを読み、分類ごとの件数と確認画面のリンクを返す |
 | `重複` | 今の名簿の重複の疑いを最大 10 組返す |
 | `使い方` | コマンドの一覧 |
-| 写真（後のフェーズ） | OCR → 確認用のフォームのリンクを返す |
+| 写真（PR5） | すぐに「読み取っています」と reply し、読み取りの後に確認用のフォームのリンクを push で返す（読み取った人ごとに 1 つ。最大 5 人） |
 | 許可リスト外のユーザー | 何も返さない（ログに userId のハッシュだけ残す） |
 
 #### HTTP
@@ -375,7 +375,7 @@ CSV 取り込みの検証（文字コードの判定・行ごとのエラー）�
 | `SHEETS_ALLOWED_SHARE_EMAILS` | — | 書き出し先の共有を許すアドレス（二人の Google アカウント） |
 | `IMPORT_MAX_ROWS` | `1000` | 1 回の取り込みの上限 |
 | `BACKUP_SCHEDULE_ENABLED` | `false` | Mac mini の `config/local.env` でだけ `true` |
-| `OCR_ENABLED`（後のフェーズ） | `false` | 写真の読み取り。llm-gateway の URL とキーも必要 |
+| `OCR_ENABLED` | `false` | 写真の読み取り。`LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY`（llm-gateway の `make roster-key`）と `CLAUDE_CODE_OAUTH_TOKEN` も必要。`OCR_MODEL`（既定 `claude-sonnet-5-5`）・`OCR_GATEWAY_MODEL`（既定 `roster-ocr`）・`OCR_TIMEOUT_SECONDS`（既定 120） |
 
 ---
 
@@ -473,6 +473,7 @@ SQLite + SQLAlchemy にして、Postgres では CI で同じテストを流す�
 | 2026-12-05 | PR1 | 骨組み・DB（SQLite / Postgres の両方でテスト）・Webhook・`検索` / `一覧` / `使い方`・compose と Funnel。動作確認用に CLI の `add` / `search` を足した。検索語は「次へ」の postback に入れるため 25 文字まで |
 | 2026-12-05 | PR2 | LIFF フォーム（登録・編集・削除・復元、郵便番号の補完、`version` での同時編集の検出）・重複の判定（`dedupe.py`、保存前の確認、`重複` コマンド）・カードの「編集する」・`登録` コマンド・リッチメニュー。保存したことはトークには流さず、フォームに表示して閉じる（push の通数を使わないため）。郵便番号が同じで名前も同じなら、番地が違っても「同じ人」とする |
 | 2026-12-05 | PR3 | スプレッドシートへの書き出し（共有先の確認・取り込んでいない変更の検出・`書き出し 上書き`・RAW で書いて数式にしない・`exports` に記録）・日次バックアップと論理削除の掃除（`BACKUP_SCHEDULE_ENABLED`）・外部 SSD への写し・Healthchecks。Google の API は google-auth + REST を直接呼ぶ（google-api-python-client は入れない）。OAuth（refresh token）にも切り替えられる。書き出しは LINE の reply の前に DB のトランザクションを閉じてから動かす。バックアップの失敗は push せず Healthchecks の `/fail` だけで知らせる |
+| 2026-12-06 | PR5 | 写真の読み取り。claude-agent-sdk に同梱の CLI（Node は入れない）にツールなしで画像を 1 枚渡し、JSON の形を決めて返させる。llm-gateway の別名 `roster-ocr`（専用キー、30 日 5 USD）を使い、Langfuse には本文を残さないようヘッダで頼む。写真は縮めて EXIF（位置情報）を落とし、メモリの中だけで扱う。結果は下書き（`ocr_drafts`、24 時間で中身を消す）に入れ、フォームの `?ocr=<id>&p=<n>` で開いて人が確かめて保存する（保存は通常の登録と同じく重複の判定を通す）。差出人を先に、宛先（多くは自分たち）を後に並べる。連名・会社名はメモに入れる |
 | 2026-12-05 | PR4 | スプレッドシート・CSV からの取り込み（見出しの別名・分類・確認画面・1 トランザクションでの確定・確定前の SQLite の写し・書き出し直し・24 時間で期限切れと行の中身の消去）。確認画面は LIFF のエンドポイントを増やさないよう、フォームと同じ `form.html` の `?import=<id>` で開く。確認の間に名簿が変わったら、行ごとに飛ばさず全体を止めて取り込み直してもらう。CSV は CLI だけで、確認画面は使わない（「同じ人かも」は取り込まない） |
 
 ### 実装フェーズ

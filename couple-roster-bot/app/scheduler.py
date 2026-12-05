@@ -1,7 +1,7 @@
 """定期処理 (backend のプロセスの中で 1 分おきに見る)。BACKUP_SCHEDULE_ENABLED=true のときだけ動かす。
 
 - 毎日 BACKUP_HOUR (既定 3 時) 以降に、その日のバックアップがまだなければ作る (SQLite のときだけ)。
-  あわせて、論理削除から PURGE_AFTER_DAYS (既定 30 日) を過ぎた人と、期限切れの取り込みの下書きの中身を消す。
+  あわせて、論理削除から PURGE_AFTER_DAYS (既定 30 日) を過ぎた人と、期限切れの取り込み・写真の読み取りの下書きの中身を消す。
   Mac mini が止まっていて過ぎた分は、起動後すぐに作る
 - HEALTHCHECK_PING_URL があれば 5 分おきに ping する (止まったら Healthchecks.io から知らせが来る)。
   バックアップに失敗したら /fail に ping する (LINE の push は使わない)
@@ -18,6 +18,7 @@ import httpx
 from app import backup
 from app.deps import Deps
 from app.importer import store
+from app.ocr import store as ocr_store
 from app.repositories import entries as repo
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ def daily_maintenance(deps: Deps, day: date, now: datetime) -> None:
         purged = repo.purge_deleted(conn, now - timedelta(days=settings.purge_after_days))
         # 取り込みの下書きは 24 時間で期限切れにし、行の中身 (個人情報) を消す
         store.expire_old(conn, now)
+        # 写真の読み取りの下書きも 24 時間で読み取った中身を消す
+        ocr_store.expire_old(conn, now)
     if purged:
         logger.info("purged %d deleted entries", purged)
 

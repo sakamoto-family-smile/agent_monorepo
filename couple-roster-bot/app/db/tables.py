@@ -93,3 +93,15 @@ import_rows = sa.Table(
     sa.Column("decision", sa.Text),
     sa.Column("message", sa.Text),  # エラーの理由・注意 (個人情報を含めない)
 )
+
+# 写真の読み取りの下書き (PR5)。status: ready | expired。
+# 個人情報を含むので、期限 (24 時間) が過ぎたら people を消す。写真そのものは保存しない
+ocr_drafts = sa.Table(
+    "ocr_drafts",
+    metadata,
+    sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
+    sa.Column("created_by", sa.Text, nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("people", sa.JSON),
+)

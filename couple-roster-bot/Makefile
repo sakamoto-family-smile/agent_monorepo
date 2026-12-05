@@ -1,6 +1,8 @@
 .PHONY: help install test test-pg lint up up-private down ps logs sh-db add search richmenu richmenu-image export import-sheet import-csv backup-now offsite offsite-install offsite-uninstall
 
-COMPOSE = HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose
+# local.env に LLM_GATEWAY_URL があれば、写真の読み取りで llm-gateway のネットワークに入る
+OCR_COMPOSE := $(shell grep -qs '^LLM_GATEWAY_URL=.' config/local.env && echo -f docker-compose.yml -f docker-compose.ocr.yml)
+COMPOSE = HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose $(OCR_COMPOSE)
 PG_TEST_URL = postgresql+psycopg://postgres:postgres@127.0.0.1:55433/postgres
 
 help:

@@ -17,6 +17,7 @@
 | `重複` | 今の名簿の「同じ人」「同じ人かも」の組を 10 組まで |
 | `書き出し` / `書き出し 上書き` | 全員をスプレッドシートの「名簿」シートに書き出してリンクを返す（下の「スプレッドシート」） |
 | `取り込み` | 「名簿」シートで直した行・足した行・貼り付けた表を読み、確認画面のリンクを返す |
+| 写真（年賀状・封筒・名刺） | 名前・郵便番号・住所を読み取り、確認用のフォームのリンクを返す（下の「写真の読み取り」） |
 | `使い方` | コマンドの一覧 |
 
 **重複の判定**（`app/dedupe.py`。空白・全角半角・カタカナ・「一丁目2番3号」と「1-2-3」をそろえてから比べる）
@@ -57,6 +58,17 @@
 - 確定・期限切れのあとは、下書きの行の中身（個人情報）を消す
 - CSV（UTF-8 / Shift_JIS）: `data/import/nenga.csv` に置いて `make import-csv FILE=import/nenga.csv [APPLY=1]`。確認画面は使わず、既定の扱いで確定する（「同じ人かも」は取り込まない）
 
+### 写真の読み取り（`OCR_ENABLED=true`）
+
+1. LINE に写真を送る → すぐに「読み取っています」、30 秒ほどで読み取った人ごとのボタンが届く（push。最大 5 人）
+2. ボタンでフォームが開き、読み取った値が入っている。間柄を選び、読み違いを直して保存する（重複の判定も働く）
+3. 保存するまで名簿は変わらない。下書きは 24 時間で期限切れになり、読み取った中身を消す
+
+- はがき・封筒は差出人を先に、宛先（多くは自分たち）を後に並べる。連名・会社名はメモに入る
+- 写真は縮めて EXIF（位置情報など）を落とし、メモリの中だけで扱う（ファイル・DB に残さない）
+- 読み取りは Claude（`claude-agent-sdk` に同梱の CLI、ツールなし）。llm-gateway の別名 `roster-ocr` と専用キー（30 日 5 USD）で呼び、
+  Langfuse には本文を残さないようヘッダで頼む。同時に動かすのは 1 枚ずつ
+
 ### バックアップ（Mac mini）
 
 - `BACKUP_SCHEDULE_ENABLED=true` のとき、毎日 3 時以降に `data/backup/roster-YYYYMMDD.db` を作る（14 世代）。
@@ -91,7 +103,11 @@ make search Q=山田
 8. **スプレッドシート**: `config/local.env.example` の手順でサービスアカウントの鍵を `config/google/sa.json` に置き、
    スプレッドシートを二人とサービスアカウントにだけ共有する。LINE で `書き出し` と送って確かめる
 9. **バックアップ**: `make backup-now` で 1 回作り、`make offsite-install` で外部 SSD への写しを登録する
-10. 二人とも Bot を友だち追加し、`使い方` と送って返事が来ること、「登録」でフォームが開くことを確かめる
+10. **写真の読み取り**（使うときだけ）: llm-gateway を起動（`cd ../llm-gateway && make up`）し、
+    `make roster-key ENV_FILE=../couple-roster-bot/config/local.env` でキーを書き込む。
+    `config/local.env` の `OCR_ENABLED=true`・`LLM_GATEWAY_URL`・`CLAUDE_CODE_OAUTH_TOKEN` を埋めて `make up` し直す
+    （`LLM_GATEWAY_URL` があると、make が `docker-compose.ocr.yml` を重ねて gateway のネットワークに入る）
+11. 二人とも Bot を友だち追加し、`使い方` と送って返事が来ること、「登録」でフォームが開くことを確かめる
 
 ## 開発
 

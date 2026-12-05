@@ -163,7 +163,23 @@ def auth(token: str = "token-husband") -> dict[str, str]:
 @dataclass
 class FakeLine:
     replies: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
+    pushes: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
+    # message id → 写真の中身 (無ければ 404 相当)
+    contents: dict[str, bytes] = field(default_factory=dict)
     fail: bool = False
+
+    async def push(self, to: str, messages: list[dict[str, Any]]) -> None:
+        self.pushes.append((to, messages))
+
+    async def get_content(self, message_id: str, max_bytes: int) -> bytes:
+        from app.line.api import ContentTooLarge, LineApiError
+
+        if message_id not in self.contents:
+            raise LineApiError(404, "not found")
+        data = self.contents[message_id]
+        if len(data) > max_bytes:
+            raise ContentTooLarge(message_id)
+        return data
 
     async def reply(self, reply_token: str, messages: list[dict[str, Any]]) -> None:
         if self.fail:
@@ -175,6 +191,23 @@ class FakeLine:
 
     def last_text(self) -> str:
         return next(m["text"] for m in reversed(self.last()) if m["type"] == "text")
+
+
+@dataclass
+class FakeReader:
+    """写真の読み取りの偽物。result を返すか、error を投げる。"""
+
+    result: Any = None
+    error: Exception | None = None
+    images: list[bytes] = field(default_factory=list)
+
+    async def read(self, image: bytes) -> Any:
+        from app.ocr.reader import OcrResult
+
+        self.images.append(image)
+        if self.error is not None:
+            raise self.error
+        return self.result if self.result is not None else OcrResult()
 
 
 def make_settings(db_url: str, **overrides: Any) -> Settings:
@@ -202,6 +235,7 @@ class Env:
     client: httpx.AsyncClient
     verifier: FakeVerifier
     sheets: FakeSheets
+    ocr: FakeReader
     _seq: int = 0
 
     @property
@@ -211,6 +245,11 @@ class Env:
     def set_settings(self, **overrides: Any) -> None:
         """設定の一部を差し替える (LIFF 未設定などを試すため)。"""
         self.deps = replace(self.deps, settings=replace(self.deps.settings, **overrides))
+        self.client._transport.app.state.deps = self.deps  # type: ignore[attr-defined]
+
+    def set_deps(self, **overrides: Any) -> None:
+        """Deps の一部を差し替える (写真の読み取りを無効にするなど)。"""
+        self.deps = replace(self.deps, **overrides)
         self.client._transport.app.state.deps = self.deps  # type: ignore[attr-defined]
 
     def next_id(self) -> str:
@@ -258,10 +297,11 @@ async def env(db_url: str) -> AsyncIterator[Env]:
     clock = FakeClock()
     verifier = FakeVerifier()
     sheets = FakeSheets()
-    deps = await open_deps(settings, line, clock, verifier, sheets)
-    app = create_app(settings, line, clock, verifier, sheets)
+    ocr = FakeReader()
+    deps = await open_deps(settings, line, clock, verifier, sheets, ocr)
+    app = create_app(settings, line, clock, verifier, sheets, ocr)
     app.state.deps = deps
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        yield Env(deps=deps, line=line, clock=clock, client=client, verifier=verifier, sheets=sheets)
+        yield Env(deps=deps, line=line, clock=clock, client=client, verifier=verifier, sheets=sheets, ocr=ocr)
     await close_deps(deps)
