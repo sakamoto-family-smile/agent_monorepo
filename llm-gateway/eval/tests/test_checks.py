@@ -109,6 +109,22 @@ def test_number_mismatch_ignores_relative_quantities():
     assert checks.number_mismatches("P10（1,600.00）は SMA50 を下回る", bands, None)[0]["text"] == 1600.0
 
 
+def test_base_price_reads_only_numbers_right_after_the_label():
+    # 段 3 の E2E (4063.T・9432.T) で誤報になった書き方。ラベルのあとに文が続く所の数字は起点価格ではない
+    assert checks.number_mismatches("| SMA20 | 5,674 | 現在値が**上**（+305円） |", None, 5979.0) == []
+    assert checks.number_mismatches("現在値はSMA20、EMA20、SMA50をすべて上回っています。", None, 173.5) == []
+    assert checks.number_mismatches("現在値 ÷ EPS ≒ 15.1倍で、PERと整合している", None, 173.5) == []
+    # ラベルの直後 (区切り・括弧・「は」「約」・太字だけを挟む) の値は読む
+    ok = (
+        "（現在値 5,979円）\n| 現在値 | 5,979.00 | ― |\n起点価格：5,979.00円\n"
+        "現在値（5,979.00円）とほぼ同じ\n起点価格5979円\n現在値は約 **5,979円**\n"
+    )
+    assert checks.number_mismatches(ok, None, 5979.0) == []
+    for text in ("起点価格：6,500.00円", "現在値（6,500円）", "現在値は約 **6,500円**", "起点価格173.50円"):
+        found = checks.number_mismatches(text, None, 5979.0)
+        assert found and found[0]["item"] == "base_close", text
+
+
 def test_parse_created_at_assumes_utc():
     assert checks.parse_created_at("2026-11-27 08:30:00") == datetime(2026, 11, 27, 8, 30, tzinfo=UTC)
     assert checks.parse_created_at("bad") is None
