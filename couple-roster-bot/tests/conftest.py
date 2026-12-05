@@ -1,0 +1,189 @@
+"""共通の fixture。
+
+DB を使うテストは SQLite と Postgres の両方で流す (PROPOSAL-0021 §4.7)。
+Postgres は ROSTER_TEST_POSTGRES_URL があるときだけ (CI はサービスコンテナ、手元は docker で立てる)。
+そのデータベースは毎回 public スキーマを作り直すので、テスト専用のものを指定すること。
+
+    docker run --rm -d -p 55433:5432 -e POSTGRES_PASSWORD=postgres --name roster-pg postgres:16
+    ROSTER_TEST_POSTGRES_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:55433/postgres uv run pytest
+"""
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.engine import Engine
+
+from app.config import Settings
+from app.db import engine as db
+from app.deps import Deps
+from app.domain import EntryInput
+from app.line.events import signature
+from app.main import close_deps, create_app, open_deps
+from app.repositories import entries as repo
+
+PG_URL = os.environ.get("ROSTER_TEST_POSTGRES_URL", "")
+SECRET = "test-channel-secret"
+HUSBAND = "U" + "a" * 32
+WIFE = "U" + "b" * 32
+STRANGER = "U" + "c" * 32
+# 並び順を決めるための ふりがなの末尾 (あいうえお順)
+KANA_SUFFIX = "あいうえおかきくけこさしすせそ"
+# 2026-12-05 10:00 JST
+START = datetime(2026, 12, 5, 1, 0, tzinfo=UTC)
+
+
+def _reset_postgres(url: str) -> None:
+    engine = sa.create_engine(db.normalize_url(url))
+    with engine.begin() as conn:
+        conn.execute(sa.text("DROP SCHEMA IF EXISTS public CASCADE"))
+        conn.execute(sa.text("CREATE SCHEMA public"))
+    engine.dispose()
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def db_url(request: pytest.FixtureRequest, tmp_path: Path) -> str:
+    """空の DB の URL (まだマイグレーションしていない)。"""
+    if request.param == "sqlite":
+        return f"sqlite:///{tmp_path / 'roster.db'}"
+    if not PG_URL:
+        pytest.skip("ROSTER_TEST_POSTGRES_URL が未設定")
+    _reset_postgres(PG_URL)
+    return PG_URL
+
+
+@pytest.fixture
+def engine(db_url: str) -> Iterator[Engine]:
+    db.upgrade(db_url)
+    eng = db.make_engine(db_url)
+    yield eng
+    eng.dispose()
+
+
+def make_input(**overrides: Any) -> EntryInput:
+    values: dict[str, Any] = {
+        "name": "山田 太郎",
+        "kana": "やまだ たろう",
+        "postal_code": "100-0001",
+        "address1": "東京都千代田区千代田1-1",
+        "relation": "親戚",
+    }
+    values.update(overrides)
+    return EntryInput.validate(**values)
+
+
+def add(engine: Engine, by: str = HUSBAND, now: datetime = START, **overrides: Any) -> repo.Entry:
+    with engine.begin() as conn:
+        return repo.create(conn, make_input(**overrides), by, now)
+
+
+class FakeClock:
+    def __init__(self, now: datetime = START) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kwargs: float) -> None:
+        self.now += timedelta(**kwargs)
+
+
+@dataclass
+class FakeLine:
+    replies: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
+    fail: bool = False
+
+    async def reply(self, reply_token: str, messages: list[dict[str, Any]]) -> None:
+        if self.fail:
+            raise RuntimeError("reply failed")
+        self.replies.append((reply_token, messages))
+
+    def last(self) -> list[dict[str, Any]]:
+        return self.replies[-1][1]
+
+    def last_text(self) -> str:
+        return next(m["text"] for m in reversed(self.last()) if m["type"] == "text")
+
+
+def make_settings(db_url: str, **overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "app_env": "test",
+        "database_url": db_url,
+        "line_channel_secret": SECRET,
+        "line_channel_access_token": "test-token",
+        "allowed_users": {HUSBAND: "夫", WIFE: "妻"},
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+@dataclass
+class Env:
+    deps: Deps
+    line: FakeLine
+    clock: FakeClock
+    client: httpx.AsyncClient
+    _seq: int = 0
+
+    @property
+    def engine(self) -> Engine:
+        return self.deps.engine
+
+    def next_id(self) -> str:
+        self._seq += 1
+        return f"01JTEST{self._seq:019d}"
+
+    def event(self, kind: str = "message", user: str = HUSBAND, **body: Any) -> dict[str, Any]:
+        eid = body.pop("webhook_event_id", None) or self.next_id()
+        ev: dict[str, Any] = {
+            "type": kind,
+            "webhookEventId": eid,
+            "timestamp": int(self.clock().timestamp() * 1000),
+            "mode": "active",
+            "source": {"type": "user", "userId": user},
+            "replyToken": f"rt-{eid}",
+            "deliveryContext": {"isRedelivery": body.pop("redelivery", False)},
+        }
+        ev.update(body)
+        return ev
+
+    def text_event(self, body: str, **kw: Any) -> dict[str, Any]:
+        return self.event(message={"type": "text", "id": self.next_id(), "text": body}, **kw)
+
+    def postback_event(self, data: str, **kw: Any) -> dict[str, Any]:
+        return self.event("postback", postback={"data": data}, **kw)
+
+    async def post(self, *events: dict[str, Any], sign: str | None = None) -> httpx.Response:
+        body = json.dumps({"destination": "Uxxx", "events": list(events)}).encode()
+        sig = sign if sign is not None else signature(body, SECRET)
+        return await self.client.post("/api/line/webhook", content=body, headers={"X-Line-Signature": sig})
+
+    async def send(self, body: str, **kw: Any) -> list[dict[str, Any]]:
+        """テキストを送り、返ってきた reply のメッセージを返す (返事が無ければ空)。"""
+        before = len(self.line.replies)
+        res = await self.post(self.text_event(body, **kw))
+        assert res.status_code == 200
+        new = self.line.replies[before:]
+        return new[0][1] if new else []
+
+
+@pytest.fixture
+async def env(db_url: str) -> AsyncIterator[Env]:
+    settings = make_settings(db_url)
+    line = FakeLine()
+    clock = FakeClock()
+    deps = await open_deps(settings, line, clock)
+    app = create_app(settings, line, clock)
+    app.state.deps = deps
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield Env(deps=deps, line=line, clock=clock, client=client)
+    await close_deps(deps)
