@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from app.config import Settings
 from app.db import engine as db
 from app.deps import Deps
 from app.domain import EntryInput
+from app.liff.auth import IdTokenError, VerifiedUser
 from app.line.events import signature
 from app.main import close_deps, create_app, open_deps
 from app.repositories import entries as repo
@@ -96,6 +97,27 @@ class FakeClock:
         self.now += timedelta(**kwargs)
 
 
+LIFF_ID = "1234567890-AbCdEfGh"
+LOGIN_CHANNEL_ID = "1234567890"
+# 偽の ID トークン → userId
+TOKENS = {"token-husband": HUSBAND, "token-wife": WIFE, "token-stranger": STRANGER}
+
+
+@dataclass
+class FakeVerifier:
+    calls: list[tuple[str, str]] = field(default_factory=list)
+
+    async def verify(self, id_token: str, client_id: str) -> VerifiedUser:
+        self.calls.append((id_token, client_id))
+        if client_id != LOGIN_CHANNEL_ID or id_token not in TOKENS:
+            raise IdTokenError("invalid")
+        return VerifiedUser(user_id=TOKENS[id_token])
+
+
+def auth(token: str = "token-husband") -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
 @dataclass
 class FakeLine:
     replies: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
@@ -120,6 +142,8 @@ def make_settings(db_url: str, **overrides: Any) -> Settings:
         "line_channel_secret": SECRET,
         "line_channel_access_token": "test-token",
         "allowed_users": {HUSBAND: "夫", WIFE: "妻"},
+        "liff_id": LIFF_ID,
+        "line_login_channel_id": LOGIN_CHANNEL_ID,
     }
     values.update(overrides)
     return Settings(**values)
@@ -131,11 +155,17 @@ class Env:
     line: FakeLine
     clock: FakeClock
     client: httpx.AsyncClient
+    verifier: FakeVerifier
     _seq: int = 0
 
     @property
     def engine(self) -> Engine:
         return self.deps.engine
+
+    def set_settings(self, **overrides: Any) -> None:
+        """設定の一部を差し替える (LIFF 未設定などを試すため)。"""
+        self.deps = replace(self.deps, settings=replace(self.deps.settings, **overrides))
+        self.client._transport.app.state.deps = self.deps  # type: ignore[attr-defined]
 
     def next_id(self) -> str:
         self._seq += 1
@@ -180,10 +210,11 @@ async def env(db_url: str) -> AsyncIterator[Env]:
     settings = make_settings(db_url)
     line = FakeLine()
     clock = FakeClock()
-    deps = await open_deps(settings, line, clock)
-    app = create_app(settings, line, clock)
+    verifier = FakeVerifier()
+    deps = await open_deps(settings, line, clock, verifier)
+    app = create_app(settings, line, clock, verifier)
     app.state.deps = deps
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        yield Env(deps=deps, line=line, clock=clock, client=client)
+        yield Env(deps=deps, line=line, clock=clock, client=client, verifier=verifier)
     await close_deps(deps)

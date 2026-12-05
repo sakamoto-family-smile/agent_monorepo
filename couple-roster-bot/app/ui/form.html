@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>名簿</title>
+  <style nonce="{{NONCE}}">
+    :root {
+      --accent: #127c5a;
+      --accent-ink: #0c5b41;
+      --accent-soft: #eaf3ee;
+      --paper: #f7f5f0;
+      --surface: #ffffff;
+      --ink: #1e2420;
+      --ink-soft: #5b675f;
+      --line: #e1ddd2;
+      --warn: #9a5b00;
+      --warn-soft: #fdf3e1;
+      --danger: #b4361a;
+      --danger-soft: #fbeae4;
+      --radius: 12px;
+      --sans: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--paper); color: var(--ink);
+      font-family: var(--sans); line-height: 1.6; -webkit-font-smoothing: antialiased;
+    }
+    main { max-width: 520px; margin: 0 auto; padding: 20px 16px 72px; }
+    header h1 { font-size: 1.35rem; margin: 4px 0 2px; letter-spacing: 0.02em; }
+    header p { margin: 0 0 18px; color: var(--ink-soft); font-size: 0.85rem; }
+    form { display: flex; flex-direction: column; gap: 14px; }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .row { display: flex; gap: 8px; align-items: flex-end; }
+    .row .field { flex: 1; }
+    label { font-size: 0.82rem; font-weight: 700; }
+    .req { color: var(--danger); font-size: 0.72rem; margin-left: 4px; font-weight: 700; }
+    input, select, textarea {
+      font: inherit; font-size: 16px; color: var(--ink); background: var(--surface);
+      border: 1px solid var(--line); border-radius: var(--radius); padding: 11px 13px; width: 100%;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(18, 124, 90, 0.15);
+    }
+    textarea { resize: vertical; min-height: 64px; }
+    button {
+      font: inherit; font-weight: 700; cursor: pointer; border: none; border-radius: var(--radius);
+      padding: 11px 14px; transition: transform 120ms ease, opacity 120ms ease;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.5; cursor: default; }
+    button:focus-visible { outline: 3px solid rgba(18, 124, 90, 0.35); outline-offset: 2px; }
+    .primary { background: var(--accent); color: #fff; padding: 14px; font-size: 1rem; }
+    .secondary { background: var(--surface); color: var(--accent-ink); border: 1px solid var(--accent); white-space: nowrap; }
+    .danger { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
+    .link { background: none; color: var(--accent-ink); padding: 4px 0; text-decoration: underline; }
+    .msg { padding: 12px 14px; border-radius: var(--radius); font-size: 0.9rem; margin-bottom: 12px; }
+    .msg.ok { background: var(--accent-soft); color: var(--accent-ink); }
+    .msg.err { background: var(--danger-soft); color: var(--danger); }
+    .dups { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--radius); padding: 12px 14px; }
+    .dups h2 { font-size: 0.9rem; margin: 0 0 8px; color: var(--warn); }
+    .dup { background: var(--surface); border-radius: 10px; padding: 10px 12px; margin-top: 8px; font-size: 0.85rem; }
+    .dup .tag { display: inline-block; font-size: 0.7rem; font-weight: 700; border-radius: 999px; padding: 1px 8px; margin-right: 6px; }
+    .tag.exact { background: var(--danger); color: #fff; }
+    .tag.suspect { background: var(--warn); color: #fff; }
+    .tag.info { background: var(--line); color: var(--ink); }
+    .dup .who { font-weight: 700; }
+    .dup .where { color: var(--ink-soft); }
+    .dup .actions { display: flex; gap: 12px; margin-top: 4px; }
+    .meta { color: var(--ink-soft); font-size: 0.78rem; }
+    .footer-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 id="title">名簿に登録</h1>
+      <p id="subtitle">名前・住所・間柄を入れて保存します。二人で共有されます。</p>
+    </header>
+
+    <div id="message" class="msg" role="status" aria-live="polite" hidden></div>
+
+    <form id="entry-form" novalidate>
+      <div class="field">
+        <label for="name">名前<span class="req">必須</span></label>
+        <input id="name" name="name" type="text" autocomplete="off" required maxlength="100" />
+      </div>
+      <div class="field">
+        <label for="kana">ふりがな</label>
+        <input id="kana" name="kana" type="text" autocomplete="off" maxlength="100" placeholder="やまだ たろう" />
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="postal_code">郵便番号</label>
+          <input id="postal_code" name="postal_code" type="text" inputmode="numeric" autocomplete="off" placeholder="100-0001" maxlength="10" />
+        </div>
+        <button type="button" id="zip-lookup" class="secondary">住所を入れる</button>
+      </div>
+      <div class="field">
+        <label for="address1">住所（番地まで）<span class="req">必須</span></label>
+        <input id="address1" name="address1" type="text" autocomplete="off" required maxlength="200" />
+      </div>
+      <div class="field">
+        <label for="address2">建物名・部屋番号</label>
+        <input id="address2" name="address2" type="text" autocomplete="off" maxlength="200" />
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="relation">間柄<span class="req">必須</span></label>
+          <select id="relation" name="relation" required><option value="">選んでください</option></select>
+        </div>
+        <div class="field">
+          <label for="side">どちらの側</label>
+          <select id="side" name="side"><option value="">—</option></select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="note">メモ</label>
+        <textarea id="note" name="note" maxlength="1000" placeholder="電話番号・連名・補足など"></textarea>
+      </div>
+
+      <section id="dups" class="dups" hidden aria-live="polite">
+        <h2 id="dups-title">似た人が登録されています</h2>
+        <div id="dups-list"></div>
+      </section>
+
+      <div class="footer-actions">
+        <button type="submit" id="submit" class="primary">保存する</button>
+        <button type="button" id="force" class="secondary" hidden>別の人として保存する</button>
+        <button type="button" id="delete" class="danger" hidden>この人を削除する</button>
+        <p id="meta" class="meta" hidden></p>
+      </div>
+    </form>
+  </main>
+
+  <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+  <script nonce="{{NONCE}}">
+    "use strict";
+    const LIFF_ID = {{LIFF_ID_JSON}};
+    const FIELDS = ["name", "kana", "postal_code", "address1", "address2", "relation", "side", "note"];
+    const $ = (id) => document.getElementById(id);
+    const state = { token: "", id: null, version: null, busy: false };
+
+    function show(text, kind) {
+      const m = $("message");
+      m.textContent = text;
+      m.className = "msg " + kind;
+      m.hidden = false;
+      m.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    function hideMessage() { $("message").hidden = true; }
+
+    async function api(method, path, body) {
+      const res = await fetch("/api/liff" + path, {
+        method,
+        headers: { "Authorization": "Bearer " + state.token, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      let data = {};
+      try { data = await res.json(); } catch (e) { /* 本文なし */ }
+      return { status: res.status, data };
+    }
+
+    function values() {
+      const v = {};
+      for (const f of FIELDS) v[f] = $(f).value;
+      return v;
+    }
+
+    function fill(entry) {
+      for (const f of FIELDS) $(f).value = entry[f] || "";
+    }
+
+    function addOptions(select, items) {
+      for (const label of items) {
+        const opt = document.createElement("option");
+        opt.value = label;
+        opt.textContent = label;
+        select.appendChild(opt);
+      }
+    }
+
+    function el(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+
+    function openEntry(id) {
+      const url = new URL(location.href);
+      url.search = "?id=" + encodeURIComponent(id);
+      location.href = url.toString();
+    }
+
+    function renderDuplicates(dups, blocking) {
+      const box = $("dups");
+      const list = $("dups-list");
+      list.replaceChildren();
+      const shown = dups.filter((d) => d.level !== "info" || !blocking);
+      if (!shown.length) { box.hidden = true; $("force").hidden = true; return; }
+      $("dups-title").textContent = blocking
+        ? "同じ人がすでに登録されています。保存する前に確かめてください。"
+        : "似た人が登録されています";
+      for (const d of shown) {
+        const card = el("div", "dup");
+        const head = el("div");
+        head.appendChild(el("span", "tag " + d.level, d.deleted ? "削除済み" : d.label));
+        head.appendChild(el("span", "who", d.name + "（" + d.relation + "）"));
+        card.appendChild(head);
+        card.appendChild(el("div", "where", (d.postal_code ? "〒" + d.postal_code + " " : "") + d.address1));
+        card.appendChild(el("div", "where", "重なり: " + d.reasons.join("・")));
+        const actions = el("div", "actions");
+        if (d.deleted) {
+          const b = el("button", "link", "この人を戻す");
+          b.type = "button";
+          b.addEventListener("click", () => restore(d.id));
+          actions.appendChild(b);
+        } else if (d.id !== state.id) {
+          const b = el("button", "link", "この人を開く");
+          b.type = "button";
+          b.addEventListener("click", () => openEntry(d.id));
+          actions.appendChild(b);
+        }
+        card.appendChild(actions);
+        list.appendChild(card);
+      }
+      box.hidden = false;
+      $("force").hidden = !blocking;
+    }
+
+    let checkTimer = null;
+    function scheduleCheck() {
+      clearTimeout(checkTimer);
+      checkTimer = setTimeout(check, 400);
+    }
+    async function check() {
+      const v = values();
+      if (!v.name.trim() || !v.address1.trim() || !v.relation) return;
+      const { status, data } = await api("POST", "/entries/check", { ...v, id: state.id });
+      if (status === 200) renderDuplicates(data.duplicates || [], false);
+    }
+
+    async function lookupAddress() {
+      const zip = $("postal_code").value.normalize("NFKC").replace(/[^0-9]/g, "");
+      if (zip.length !== 7) { show("郵便番号は 7 桁で入れてください。", "err"); return; }
+      try {
+        const res = await fetch("https://zipcloud.ibsnet.co.jp/api/search?zipcode=" + zip);
+        const body = await res.json();
+        const r = body.results && body.results[0];
+        if (!r) { show("この郵便番号の住所が見つかりませんでした。", "err"); return; }
+        $("postal_code").value = zip.slice(0, 3) + "-" + zip.slice(3);
+        $("address1").value = r.address1 + r.address2 + r.address3;
+        hideMessage();
+        $("address1").focus();
+      } catch (e) {
+        show("住所を調べられませんでした。手で入れてください。", "err");
+      }
+    }
+
+    function done(text) {
+      show(text, "ok");
+      if (liff.isInClient()) setTimeout(() => liff.closeWindow(), 1200);
+    }
+
+    async function save(confirmDuplicate) {
+      if (state.busy) return;
+      state.busy = true;
+      $("submit").disabled = true;
+      $("force").disabled = true;
+      try {
+        const body = { ...values(), confirm_duplicate: confirmDuplicate };
+        const res = state.id === null
+          ? await api("POST", "/entries", body)
+          : await api("PUT", "/entries/" + state.id, { ...body, version: state.version });
+        if (res.status === 200 || res.status === 201) {
+          const e = res.data.entry;
+          done((state.id === null ? "登録しました: " : "保存しました: ") + e.name + "（" + e.relation + "）");
+          state.id = e.id;
+          state.version = e.version;
+          return;
+        }
+        if (res.data.error === "duplicate") {
+          renderDuplicates(res.data.duplicates || [], true);
+          show(res.data.message, "err");
+          return;
+        }
+        show(res.data.message || "保存できませんでした（" + res.status + "）。", "err");
+      } catch (e) {
+        show("通信できませんでした。電波の良いところでもう一度保存してください。", "err");
+      } finally {
+        state.busy = false;
+        $("submit").disabled = false;
+        $("force").disabled = false;
+      }
+    }
+
+    async function remove() {
+      if (!confirm("この人を削除しますか？（30 日以内なら戻せます）")) return;
+      const res = await api("DELETE", "/entries/" + state.id + "?version=" + state.version);
+      if (res.status === 200) { done("削除しました。"); $("entry-form").hidden = true; return; }
+      show(res.data.message || "削除できませんでした。", "err");
+    }
+
+    async function restore(id) {
+      const res = await api("POST", "/entries/" + id + "/restore");
+      if (res.status === 200) { openEntry(res.data.entry.id); return; }
+      show(res.data.message || "戻せませんでした。", "err");
+    }
+
+    async function loadEntry(id) {
+      const res = await api("GET", "/entries/" + id);
+      if (res.status !== 200) { show(res.data.message || "読み込めませんでした。", "err"); return; }
+      const e = res.data.entry;
+      fill(e);
+      state.id = e.id;
+      state.version = e.version;
+      $("title").textContent = e.name;
+      $("subtitle").textContent = "内容を直して保存します。";
+      $("delete").hidden = false;
+      $("meta").textContent = "最後の更新: " + e.updated_by + "（" + new Date(e.updated_at).toLocaleString("ja-JP") + "）";
+      $("meta").hidden = false;
+    }
+
+    async function main() {
+      try {
+        await liff.init({ liffId: LIFF_ID });
+      } catch (e) {
+        show("LINE の準備に失敗しました。LINE の中で開き直してください。", "err");
+        return;
+      }
+      if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+      state.token = liff.getIDToken() || "";
+      const opts = await api("GET", "/options");
+      if (opts.status === 401 || opts.status === 403) {
+        show("この名簿を使えるのは登録した二人だけです。", "err");
+        $("entry-form").hidden = true;
+        return;
+      }
+      addOptions($("relation"), opts.data.relations || []);
+      addOptions($("side"), opts.data.sides || []);
+      const id = new URLSearchParams(location.search).get("id");
+      if (id && /^\d+$/.test(id)) await loadEntry(Number(id));
+
+      $("zip-lookup").addEventListener("click", lookupAddress);
+      for (const f of ["name", "kana", "postal_code", "address1", "relation"]) {
+        $(f).addEventListener("change", scheduleCheck);
+      }
+      $("entry-form").addEventListener("submit", (ev) => { ev.preventDefault(); save(false); });
+      $("force").addEventListener("click", () => save(true));
+      $("delete").addEventListener("click", remove);
+    }
+
+    main();
+  </script>
+</body>
+</html>

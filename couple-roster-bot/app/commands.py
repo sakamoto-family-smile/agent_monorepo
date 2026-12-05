@@ -2,6 +2,8 @@
 
     検索 <語>        名前・ふりがな・住所・メモの部分一致
     一覧 [間柄|側]   ふりがな順。10 件ずつ
+    登録             フォーム (LIFF) を開くボタン
+    重複             今の名簿の重複の疑い
     書き出し         (PR3 で対応)
     使い方
 """
@@ -58,6 +60,16 @@ class Export:
 
 
 @dataclass(frozen=True)
+class Register:
+    pass
+
+
+@dataclass(frozen=True)
+class Duplicates:
+    pass
+
+
+@dataclass(frozen=True)
 class Invalid:
     """コマンドの形は分かったが、引数が正しくない。message をそのまま返す。"""
 
@@ -69,7 +81,7 @@ class Unknown:
     pass
 
 
-Command = Search | ListEntries | Help | Export | Invalid | Unknown
+Command = Search | ListEntries | Help | Export | Register | Duplicates | Invalid | Unknown
 
 _HELP_WORDS = {"使い方", "つかいかた", "ヘルプ", "help", "?"}
 
@@ -104,6 +116,10 @@ def parse_text(text: str) -> Command:
         return parse_list_filter(arg)
     if word == "書き出し":
         return Export()
+    if word in {"登録", "追加", "新規"}:
+        return Register()
+    if word in {"重複", "重複チェック"}:
+        return Duplicates()
     if word.lower() in _HELP_WORDS:
         return Help()
     return Unknown()

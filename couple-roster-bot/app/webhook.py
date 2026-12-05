@@ -61,7 +61,7 @@ def process_event(deps: Deps, ev: LineEvent) -> list[dict[str, Any]] | None:
             conn.execute(
                 processed_events.insert().values(webhook_event_id=ev.webhook_event_id, processed_at=deps.clock())
             )
-            return handlers.handle(conn, ev)
+            return handlers.handle(conn, ev, deps.settings)
     except IntegrityError:
         return None
 

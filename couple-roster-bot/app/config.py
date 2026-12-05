@@ -42,6 +42,9 @@ class Settings:
     # 許可する LINE userId → 表示名 (「夫」「妻」)。空なら誰の操作も受け付けない
     allowed_users: Mapping[str, str] = field(default_factory=dict)
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo(DEFAULT_TZ))
+    # LIFF (登録・編集のフォーム)。どちらかが空ならフォームと /api/liff は 503
+    liff_id: str = ""
+    line_login_channel_id: str = ""
 
     @property
     def is_prod(self) -> bool:
@@ -54,6 +57,14 @@ class Settings:
     @property
     def line_configured(self) -> bool:
         return bool(self.line_channel_secret and self.line_channel_access_token)
+
+    @property
+    def liff_configured(self) -> bool:
+        return bool(self.liff_id and self.line_login_channel_id)
+
+    def liff_url(self, path: str = "") -> str | None:
+        """LINE の中でフォームを開く URL。path はエンドポイント URL (…/liff/form.html) の後ろに付く。"""
+        return f"https://liff.line.me/{self.liff_id}{path}" if self.liff_id else None
 
     def display_name(self, user_id: str) -> str:
         return self.allowed_users.get(user_id, "?")
@@ -68,4 +79,6 @@ class Settings:
             line_channel_access_token=env.get("LINE_CHANNEL_ACCESS_TOKEN", ""),
             allowed_users=parse_allowed_users(env.get("ALLOWED_LINE_USER_IDS", "")),
             tz=ZoneInfo(env.get("TZ_NAME", DEFAULT_TZ)),
+            liff_id=env.get("LIFF_ID", ""),
+            line_login_channel_id=env.get("LINE_LOGIN_CHANNEL_ID", ""),
         )

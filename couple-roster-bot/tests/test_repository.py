@@ -1,13 +1,14 @@
 """名簿の読み書き (SQLite と Postgres の両方で流す)。"""
 from __future__ import annotations
 
+import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
 from app.db.tables import entries, entry_history
 from app.repositories import entries as repo
 
-from conftest import HUSBAND, KANA_SUFFIX, START, add
+from conftest import HUSBAND, KANA_SUFFIX, START, WIFE, add, make_input
 
 
 def test_create_returns_entry_and_writes_history(engine: Engine) -> None:
@@ -91,3 +92,83 @@ def test_deleted_entries_are_hidden(engine: Engine) -> None:
         assert repo.get(conn, entry.id) is None
         assert repo.search(conn, "山田", limit=10).total == 0
         assert repo.list_entries(conn, limit=10).total == 0
+
+
+# ── 更新・削除・復元 (PR2) ──────────────────────────────────────────────────
+
+
+def _history(engine: Engine, entry_id: int) -> list[dict]:
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa.select(entry_history).where(entry_history.c.entry_id == entry_id).order_by(entry_history.c.id)
+        ).mappings()
+        return [dict(r) for r in rows]
+
+
+def test_update_bumps_version_and_keeps_history(engine: Engine) -> None:
+    entry = add(engine)
+    with engine.begin() as conn:
+        updated = repo.update(
+            conn, entry.id, make_input(address1="大阪府大阪市北区梅田1-1"), WIFE, START, expected_version=1
+        )
+    assert updated.version == 2
+    assert updated.address1 == "大阪府大阪市北区梅田1-1"
+    assert updated.updated_by == WIFE
+    assert updated.created_by == HUSBAND
+    history = _history(engine, entry.id)
+    assert [h["action"] for h in history] == ["create", "update"]
+    assert history[1]["before"]["address1"] == "東京都千代田区千代田1-1"
+    assert history[1]["after"]["address1"] == "大阪府大阪市北区梅田1-1"
+    assert history[1]["changed_by"] == WIFE
+
+
+def test_update_with_old_version_conflicts(engine: Engine) -> None:
+    entry = add(engine)
+    with engine.begin() as conn:
+        repo.update(conn, entry.id, make_input(note="妻が直した"), WIFE, START, expected_version=1)
+    with pytest.raises(repo.VersionConflict), engine.begin() as conn:
+        repo.update(conn, entry.id, make_input(note="夫が直した"), HUSBAND, START, expected_version=1)
+    with engine.connect() as conn:
+        current = repo.get(conn, entry.id)
+    assert current is not None and current.note == "妻が直した"
+    assert len(_history(engine, entry.id)) == 2
+
+
+def test_update_missing_or_deleted_is_not_found(engine: Engine) -> None:
+    entry = add(engine)
+    with engine.begin() as conn:
+        repo.delete(conn, entry.id, WIFE, START, expected_version=1)
+    for entry_id in (entry.id, 9999):
+        with pytest.raises(repo.EntryNotFound), engine.begin() as conn:
+            repo.update(conn, entry_id, make_input(), HUSBAND, START, expected_version=2)
+
+
+def test_delete_and_restore(engine: Engine) -> None:
+    entry = add(engine)
+    with pytest.raises(repo.VersionConflict), engine.begin() as conn:
+        repo.delete(conn, entry.id, WIFE, START, expected_version=5)
+    with engine.begin() as conn:
+        repo.delete(conn, entry.id, WIFE, START, expected_version=1)
+    with engine.connect() as conn:
+        assert repo.get(conn, entry.id) is None
+        deleted = [c for c in repo.candidates(conn, include_deleted=True) if c.id == entry.id]
+        assert deleted and deleted[0].deleted
+        assert repo.candidates(conn, include_deleted=False) == []
+    with pytest.raises(repo.EntryNotFound), engine.begin() as conn:
+        repo.delete(conn, entry.id, WIFE, START, expected_version=2)
+    with engine.begin() as conn:
+        restored = repo.restore(conn, entry.id, HUSBAND, START)
+    assert restored.version == 3
+    with pytest.raises(repo.EntryNotFound), engine.begin() as conn:
+        repo.restore(conn, entry.id, HUSBAND, START)
+    assert [h["action"] for h in _history(engine, entry.id)] == ["create", "delete", "restore"]
+
+
+def test_get_many_skips_deleted(engine: Engine) -> None:
+    a = add(engine)
+    b = add(engine, name="佐藤")
+    with engine.begin() as conn:
+        repo.delete(conn, b.id, WIFE, START, expected_version=1)
+    with engine.connect() as conn:
+        assert set(repo.get_many(conn, [a.id, b.id])) == {a.id}
+        assert repo.get_many(conn, []) == {}
