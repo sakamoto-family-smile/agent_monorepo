@@ -20,9 +20,11 @@ from app.config import Settings
 from app.db import engine as db
 from app.deps import Clock, Deps, utcnow
 from app.liff import imports as _liff_imports  # noqa: F401  (api_router に取り込みの API を足す)
+from app.liff import ocr as _liff_ocr  # noqa: F401  (api_router に読み取りの下書きの API を足す)
 from app.liff import routes as liff_routes
 from app.liff.auth import IdTokenVerifier, LineIdTokenVerifier
 from app.line.api import HttpLineApi, LineApi
+from app.ocr.reader import CardReader, ClaudeCardReader
 from app.scheduler import Scheduler
 from app.sheets.client import SheetsClient
 from app.sheets.client import build_client as build_sheets_client
@@ -36,6 +38,7 @@ async def open_deps(
     clock: Clock = utcnow,
     verifier: IdTokenVerifier | None = None,
     sheets: SheetsClient | None = None,
+    ocr: CardReader | None = None,
 ) -> Deps:
     await asyncio.to_thread(db.upgrade, settings.database_url)
     if not settings.allowed_users:
@@ -48,6 +51,10 @@ async def open_deps(
         sheets = build_sheets_client(settings)
     if sheets is None:
         logger.warning("スプレッドシートが未設定なので、「書き出し」は設定方法を返します")
+    if ocr is None and settings.ocr_enabled:
+        ocr = ClaudeCardReader(settings)
+    if ocr is None:
+        logger.info("写真の読み取りは無効です (OCR_ENABLED)")
     engine = db.make_engine(settings.database_url)
     api = line or HttpLineApi(settings.line_channel_access_token)
     return Deps(
@@ -57,6 +64,7 @@ async def open_deps(
         verifier=verifier or LineIdTokenVerifier(),
         clock=clock,
         sheets=sheets,
+        ocr=ocr,
     )
 
 
@@ -79,6 +87,7 @@ def create_app(
     clock: Clock = utcnow,
     verifier: IdTokenVerifier | None = None,
     sheets: SheetsClient | None = None,
+    ocr: CardReader | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     if not logging.getLogger().handlers:
@@ -87,7 +96,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        deps = await open_deps(settings, line, clock, verifier, sheets)
+        deps = await open_deps(settings, line, clock, verifier, sheets, ocr)
         app.state.deps = deps
         stop = asyncio.Event()
         task = None

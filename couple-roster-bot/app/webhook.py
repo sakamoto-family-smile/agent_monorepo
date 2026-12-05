@@ -97,6 +97,10 @@ async def webhook(
             continue
         try:
             result = await run_in_threadpool(process_event, deps, ev)
+            if isinstance(result, handlers.Background):
+                # 写真の読み取りは時間がかかるので、レスポンスを返してから動かす (結果は push で送る)
+                background.add_task(result.task)
+                result = result.reply
             # 書き出しのようにネットワークを使う処理は、DB のトランザクションを閉じてから動かす
             messages = await run_in_threadpool(result.run) if isinstance(result, handlers.Later) else result
         except Exception:  # 1 件の失敗で残りのイベントを落とさない。LINE には 200 を返す (再送の嵐を防ぐ)

@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 from app.config import Settings
 from app.liff.auth import IdTokenVerifier
 from app.line.api import LineApi
+from app.ocr.reader import CardReader
 from app.sheets.client import SheetsClient
 
 Clock = Callable[[], datetime]
@@ -28,3 +29,5 @@ class Deps:
     clock: Clock = utcnow
     # スプレッドシート (未設定なら None)
     sheets: SheetsClient | None = None
+    # 写真の読み取り (OCR_ENABLED のときだけ)
+    ocr: CardReader | None = None

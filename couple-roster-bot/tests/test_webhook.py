@@ -128,7 +128,7 @@ async def test_follow_event_sends_help(env: Env) -> None:
 
 async def test_non_text_message(env: Env) -> None:
     await env.post(env.event(message={"type": "sticker", "id": "1", "packageId": "1", "stickerId": "1"}))
-    assert "文字で送って" in env.line.last_text()
+    assert "文字か写真で送って" in env.line.last_text()
 
 
 async def test_same_event_is_processed_once(env: Env) -> None:

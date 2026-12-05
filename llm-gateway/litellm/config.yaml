@@ -17,6 +17,10 @@ model_list:
   - model_name: stock-screen
     litellm_params:
       model: anthropic/claude-haiku-5-5
+  # couple-roster-bot の写真の読み取り (PROPOSAL-0021 PR5)。手書きの年賀状も読めるよう中くらいのモデル
+  - model_name: roster-ocr
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

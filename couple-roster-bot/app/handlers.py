@@ -1,7 +1,7 @@
 """イベント 1 件 → 返信のメッセージ。DB は同期の Connection で読む (webhook がスレッドで呼ぶ)。"""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,6 +22,7 @@ from app.line.messages import (
     text,
     uri_button,
 )
+from app.ocr import service as ocr_service
 from app.repositories import entries as repo
 from app.sheets.export import ExportResult, Status, run_export
 from app.sheets.layout import describe
@@ -40,6 +41,7 @@ HELP_TEXT = (
     "・重複 … 同じ人が二重に登録されていないか調べる\n"
     "・書き出し … 全員をスプレッドシートに書き出す（年賀状ソフトへの読み込みにも）\n"
     "・取り込み … スプレッドシートで直した行・足した行を、確認してから名簿に入れる\n"
+    "・写真 … 年賀状・封筒・名刺の写真を送ると、名前と住所を読み取ってフォームに入れる（確かめてから保存）\n"
     "・使い方 … この説明"
 )
 
@@ -57,7 +59,15 @@ class Later:
     run: Callable[[], list[dict[str, Any]]]
 
 
-Result = list[dict[str, Any]] | Later
+@dataclass(frozen=True)
+class Background:
+    """すぐに reply を返し、時間のかかる処理 (写真の読み取り) はレスポンスの後に動かす。結果は処理の側で push する。"""
+
+    reply: list[dict[str, Any]]
+    task: Callable[[], Awaitable[None]]
+
+
+Result = list[dict[str, Any]] | Later | Background
 
 
 @dataclass(frozen=True)
@@ -257,6 +267,20 @@ def _export(ctx: Ctx, force: bool) -> Later:
     return Later(later)
 
 
+def _photo(ctx: Ctx, ev: LineEvent) -> Result:
+    deps, by, message_id = ctx.deps, ctx.user_id, ev.message_id or ""
+    if deps.ocr is None:
+        return [text(ocr_service.NOT_ENABLED)]
+    # 複数枚まとめて送られたときは 1 通目にだけ「読み取っています」と返す
+    index = (ev.raw.get("message") or {}).get("imageSet", {}).get("index", 1)
+    reply = [text(ocr_service.READING)] if index in (None, 1) else []
+
+    async def task() -> None:
+        await ocr_service.read_photo(deps, by, message_id)
+
+    return Background(reply=reply, task=task)
+
+
 def run(ctx: Ctx, command: cmd.Command) -> Result:
     match command:
         case cmd.Search():
@@ -286,6 +310,8 @@ def handle(conn: Connection, ev: LineEvent, deps: Deps) -> Result:
         return run(ctx, cmd.parse_postback(ev.postback_data))
     if ev.type == "message" and ev.message_type == "text" and ev.text:
         return run(ctx, cmd.parse_text(ev.text))
+    if ev.type == "message" and ev.message_type == "image":
+        return _photo(ctx, ev)
     if ev.type == "message":
-        return [text("文字で送ってください。「使い方」でコマンドの一覧が出ます。")]
+        return [text("文字か写真で送ってください。「使い方」でコマンドの一覧が出ます。")]
     return []

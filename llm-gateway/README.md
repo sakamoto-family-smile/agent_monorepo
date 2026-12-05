@@ -45,6 +45,14 @@ make panel-key ENV_FILE=../stock-analysis-agent/config/local.env
 make screen-key ENV_FILE=../stock-analysis-agent/config/local.env
 ```
 
+couple-roster-bot の写真の読み取り ([PROPOSAL-0021](../docs/PROPOSALS/0021-couple-roster-bot.md) PR5) は、別名 `roster-ocr` だけを呼ぶキーを使う。
+`LLM_GATEWAY_KEY` に書き込まれる (30 日 5 USD、5 回/分)。写真と読み取った名前・住所を Langfuse に残さないよう、
+呼び出しのたびに `x-litellm-disable-callbacks: langfuse_otel` と `x-litellm-enable-message-redaction: true` を送る。
+
+```bash
+make roster-key ENV_FILE=../couple-roster-bot/config/local.env
+```
+
 ## エージェント側の設定 (Agent SDK / Claude Code)
 
 stock-analysis-agent は `LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY` / `LLM_GATEWAY_MODEL` / `LLM_MODEL` を設定すると、

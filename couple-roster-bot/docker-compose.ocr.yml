@@ -1,0 +1,12 @@
+# 写真の読み取り (PR5) で llm-gateway を使うときに重ねる compose。
+# config/local.env に LLM_GATEWAY_URL があると、make がこのファイルを自動で足す。
+# 先に llm-gateway で `make up` しておく (エージェント用のネットワーク llm-gateway-agents を作る)。
+services:
+  backend:
+    networks:
+      - default
+      - llm-gateway-agents
+
+networks:
+  llm-gateway-agents:
+    external: true

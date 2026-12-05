@@ -29,7 +29,8 @@ services:
       - ${ROSTER_DATA_DIR:-./data}:/data
       # Google のサービスアカウントの鍵 (config/google/sa.json)。読み取り専用
       - ./config/google:/config/google:ro
-    mem_limit: 384m
+    # 写真の読み取りは Claude の CLI を 1 つ起動する (同時に 1 つまで)。その分を見込む
+    mem_limit: 768m
     restart: unless-stopped
     logging:
       driver: json-file
