@@ -5,6 +5,7 @@
     登録             フォーム (LIFF) を開くボタン
     重複             今の名簿の重複の疑い
     書き出し [上書き] スプレッドシートへ書き出す
+    取り込み         スプレッドシートを読み、確認画面のリンクを返す
     使い方
 """
 from __future__ import annotations
@@ -61,6 +62,11 @@ class Export:
 
 
 @dataclass(frozen=True)
+class Import:
+    pass
+
+
+@dataclass(frozen=True)
 class Register:
     pass
 
@@ -82,7 +88,7 @@ class Unknown:
     pass
 
 
-Command = Search | ListEntries | Help | Export | Register | Duplicates | Invalid | Unknown
+Command = Search | ListEntries | Help | Export | Import | Register | Duplicates | Invalid | Unknown
 
 _HELP_WORDS = {"使い方", "つかいかた", "ヘルプ", "help", "?"}
 
@@ -121,6 +127,8 @@ def parse_text(text: str) -> Command:
         if arg == "上書き":
             return Export(force=True)
         return Invalid("「書き出し」か「書き出し 上書き」と送ってください。")
+    if word in {"取り込み", "取込", "取り込む", "読み込み"}:
+        return Import()
     if word in {"登録", "追加", "新規"}:
         return Register()
     if word in {"重複", "重複チェック"}:

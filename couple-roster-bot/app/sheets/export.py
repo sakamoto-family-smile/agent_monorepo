@@ -78,7 +78,7 @@ def _record(engine: Engine, by: str, started: datetime, now: datetime, result: E
         )
 
 
-def _error_text(e: SheetsError) -> str:
+def error_text(e: SheetsError) -> str:
     if e.status == 403:
         return "スプレッドシートにアクセスできません。サービスアカウントのアドレスを「編集者」で共有してください。"
     if e.status == 404:
@@ -121,7 +121,7 @@ def run_export(
             result = _export(engine, client, settings, force=force)
         except SheetsError as e:
             logger.warning("export failed: %s", e)
-            result = ExportResult(Status.ERROR, url=settings.sheets_url, error=_error_text(e))
+            result = ExportResult(Status.ERROR, url=settings.sheets_url, error=error_text(e))
         except Exception as e:  # 通信の失敗など。記録して知らせる
             logger.exception("export failed")
             result = ExportResult(Status.ERROR, error=f"書き出しに失敗しました（{type(e).__name__}）。")

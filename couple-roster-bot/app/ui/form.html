@@ -69,6 +69,24 @@
     .dup .actions { display: flex; gap: 12px; margin-top: 4px; }
     .meta { color: var(--ink-soft); font-size: 0.78rem; }
     .footer-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+    .imp-summary { font-size: 0.85rem; color: var(--ink-soft); margin: 0 0 12px; }
+    .imp-row { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 10px; }
+    .imp-row.needs { border-color: var(--warn); box-shadow: 0 0 0 2px rgba(154, 91, 0, 0.15); }
+    .imp-row .head { display: flex; align-items: baseline; gap: 8px; font-size: 0.8rem; color: var(--ink-soft); }
+    .imp-row .who { font-weight: 700; font-size: 0.95rem; color: var(--ink); }
+    .imp-row .line { font-size: 0.82rem; }
+    .imp-row .diff { font-size: 0.8rem; margin-top: 6px; }
+    .imp-row .diff del { color: var(--danger); }
+    .imp-row .diff ins { color: var(--accent-ink); text-decoration: none; font-weight: 700; }
+    .imp-row .note { font-size: 0.78rem; color: var(--warn); margin-top: 4px; }
+    .tag.new { background: var(--accent); color: #fff; }
+    .tag.update { background: #1d4e89; color: #fff; }
+    .tag.duplicate { background: var(--warn); color: #fff; }
+    .tag.conflict, .tag.error { background: var(--line); color: var(--ink); }
+    .choices { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 0.85rem; }
+    .choices label { font-weight: 400; display: flex; align-items: center; gap: 4px; }
+    .choices input { width: auto; }
+    .sticky-actions { position: sticky; bottom: 0; background: linear-gradient(transparent, var(--paper) 30%); padding: 18px 0 8px; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -80,6 +98,14 @@
     </header>
 
     <div id="message" class="msg" role="status" aria-live="polite" hidden></div>
+
+    <section id="import" hidden aria-labelledby="title">
+      <p id="imp-summary" class="imp-summary"></p>
+      <div id="imp-rows"></div>
+      <div class="sticky-actions">
+        <button type="button" id="imp-apply" class="primary">この内容で確定する</button>
+      </div>
+    </section>
 
     <form id="entry-form" novalidate>
       <div class="field">
@@ -323,6 +349,102 @@
       $("meta").hidden = false;
     }
 
+    const KIND_LABEL = { new: "新規", update: "更新", duplicate: "重複の疑い", conflict: "競合", error: "エラー" };
+    const ACTION_LABEL = { create: "登録する", update: "既存を更新する", skip: "取り込まない" };
+    const FIELD_LABEL = { name: "名前", kana: "ふりがな", postal_code: "郵便番号", address1: "住所", address2: "建物名", relation: "間柄", side: "側", note: "メモ" };
+    const imp = { id: null, rows: [] };
+
+    function addressLine(d) {
+      return (d.postal_code ? "〒" + d.postal_code + " " : "") + (d.address1 || "") + (d.address2 ? " " + d.address2 : "");
+    }
+
+    function renderImportRow(r) {
+      const card = el("div", "imp-row" + (r.default_action === null ? " needs" : ""));
+      const head = el("div", "head");
+      head.appendChild(el("span", "tag " + r.kind, KIND_LABEL[r.kind] || r.kind));
+      head.appendChild(el("span", "", r.row_number + " 行目"));
+      card.appendChild(head);
+      const d = r.data || r.raw || {};
+      card.appendChild(el("div", "who", (d.name || "（名前なし）") + (d.relation ? "（" + d.relation + "）" : "")));
+      card.appendChild(el("div", "line", addressLine(d)));
+      if (r.current && r.data) {
+        const diff = el("div", "diff");
+        for (const f of Object.keys(FIELD_LABEL)) {
+          const before = r.current[f] || "";
+          const after = r.data[f] || "";
+          if (before === after) continue;
+          const line = el("div");
+          line.appendChild(document.createTextNode(FIELD_LABEL[f] + ": "));
+          line.appendChild(el("del", "", before || "（空）"));
+          line.appendChild(document.createTextNode(" → "));
+          line.appendChild(el("ins", "", after || "（空）"));
+          diff.appendChild(line);
+        }
+        card.appendChild(diff);
+      }
+      for (const m of r.matches || []) {
+        card.appendChild(el("div", "note", "登録済みの" + m.label + ": " + m.name + "（" + m.relation + "）" + addressLine(m) + " ― 重なり: " + m.reasons.join("・")));
+      }
+      if (r.message) card.appendChild(el("div", "note", r.message));
+      if (r.choices.length > 1) {
+        const box = el("div", "choices");
+        for (const c of r.choices) {
+          const label = el("label");
+          const input = document.createElement("input");
+          input.type = "radio";
+          input.name = "row-" + r.id;
+          input.value = c;
+          input.checked = r.default_action === c;
+          input.addEventListener("change", () => card.classList.remove("needs"));
+          label.appendChild(input);
+          label.appendChild(document.createTextNode(ACTION_LABEL[c] || c));
+          box.appendChild(label);
+        }
+        card.appendChild(box);
+      }
+      return card;
+    }
+
+    async function loadImport(id) {
+      $("entry-form").hidden = true;
+      $("import").hidden = false;
+      $("title").textContent = "取り込みの確認";
+      const res = await api("GET", "/imports/" + id);
+      if (res.status !== 200) { show(res.data.message || "読み込めませんでした。", "err"); $("import").hidden = true; return; }
+      imp.id = id;
+      imp.rows = res.data.rows;
+      const s = res.data.import.summary;
+      $("subtitle").textContent = res.data.import.created_by + " がスプレッドシートから読み取った内容です。確定するまで名簿は変わりません。";
+      $("imp-summary").textContent = ["new", "update", "duplicate", "conflict", "error", "unchanged"]
+        .filter((k) => s[k]).map((k) => (KIND_LABEL[k] || "変更なし") + " " + s[k]).join("・");
+      const list = $("imp-rows");
+      list.replaceChildren();
+      for (const r of imp.rows) list.appendChild(renderImportRow(r));
+      $("imp-apply").addEventListener("click", applyImport);
+    }
+
+    async function applyImport() {
+      const decisions = {};
+      for (const r of imp.rows) {
+        const checked = document.querySelector('input[name="row-' + r.id + '"]:checked');
+        if (checked) decisions[String(r.id)] = checked.value;
+      }
+      $("imp-apply").disabled = true;
+      try {
+        const res = await api("POST", "/imports/" + imp.id + "/apply", { decisions });
+        if (res.status !== 200) { show(res.data.message || "確定できませんでした（" + res.status + "）。", "err"); return; }
+        const d = res.data;
+        let text = "取り込みました: 登録 " + d.created + "・更新 " + d.updated + "・取り込まない " + d.skipped + "。";
+        if (d.export) text += d.export.ok ? " スプレッドシートも書き出し直しました。" : " スプレッドシートの書き出し直しに失敗しました: " + d.export.message;
+        $("import").hidden = true;
+        done(text);
+      } catch (e) {
+        show("通信できませんでした。もう一度押してください。", "err");
+      } finally {
+        $("imp-apply").disabled = false;
+      }
+    }
+
     async function main() {
       try {
         await liff.init({ liffId: LIFF_ID });
@@ -340,7 +462,10 @@
       }
       addOptions($("relation"), opts.data.relations || []);
       addOptions($("side"), opts.data.sides || []);
-      const id = new URLSearchParams(location.search).get("id");
+      const params = new URLSearchParams(location.search);
+      const importId = params.get("import");
+      if (importId && /^\d+$/.test(importId)) { await loadImport(Number(importId)); return; }
+      const id = params.get("id");
       if (id && /^\d+$/.test(id)) await loadEntry(Number(id));
 
       $("zip-lookup").addEventListener("click", lookupAddress);

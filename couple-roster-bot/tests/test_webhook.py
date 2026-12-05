@@ -102,7 +102,7 @@ async def test_export_stops_on_pending_changes_then_force(env: Env) -> None:
     env.sheets.sheets["名簿"].append(["親戚", "", "新しい人", "", "", "東京都", "", "", "", "", ""])
     messages = await env.send("書き出し")
     assert "新しい行 1（3行目）" in messages[0]["text"]
-    assert messages[0]["quickReply"]["items"][0]["action"]["text"] == "書き出し 上書き"
+    assert [i["action"]["text"] for i in messages[0]["quickReply"]["items"]] == ["取り込み", "書き出し 上書き"]
     assert env.sheets.writes == 1
     messages = await env.send("書き出し 上書き")
     assert "書き出しました" in messages[0]["text"]

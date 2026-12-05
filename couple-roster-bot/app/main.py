@@ -19,6 +19,7 @@ from app import webhook
 from app.config import Settings
 from app.db import engine as db
 from app.deps import Clock, Deps, utcnow
+from app.liff import imports as _liff_imports  # noqa: F401  (api_router に取り込みの API を足す)
 from app.liff import routes as liff_routes
 from app.liff.auth import IdTokenVerifier, LineIdTokenVerifier
 from app.line.api import HttpLineApi, LineApi

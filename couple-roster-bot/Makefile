@@ -1,4 +1,4 @@
-.PHONY: help install test test-pg lint up up-private down ps logs sh-db add search richmenu richmenu-image export backup-now offsite offsite-install offsite-uninstall
+.PHONY: help install test test-pg lint up up-private down ps logs sh-db add search richmenu richmenu-image export import-sheet import-csv backup-now offsite offsite-install offsite-uninstall
 
 COMPOSE = HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose
 PG_TEST_URL = postgresql+psycopg://postgres:postgres@127.0.0.1:55433/postgres
@@ -15,6 +15,8 @@ help:
 	@echo "  add ARGS='--name … --address … --relation 親戚'  動作確認用に 1 人登録する"
 	@echo "  search Q=山田"
 	@echo "  export      スプレッドシートへ書き出す ([FORCE=1] で取り込んでいない変更を捨てる)"
+	@echo "  import-sheet [APPLY=1]       スプレッドシートの取り込み (読み取りだけ / 既定の扱いで確定)"
+	@echo "  import-csv FILE=… [APPLY=1]  CSV の取り込み (data/ に置いたファイル)"
 	@echo "  backup-now  今日のバックアップを今すぐ作る (data/backup/)"
 	@echo "  offsite     外部 SSD にコピー (ROSTER_OFFSITE_DIR=...)。offsite-install で毎日 4:40 に"
 	@echo "  richmenu    リッチメニューを LINE に登録する (config/local.env の LIFF_ID を使う)"
@@ -81,3 +83,10 @@ offsite-install:
 
 offsite-uninstall:
 	scripts/offsite_backup.sh uninstall
+
+import-sheet:
+	$(COMPOSE) exec backend python -m app.cli import-sheet $(if $(APPLY),--apply)
+
+# CSV はコンテナから見える data/ に置く (例: data/import/nenga.csv → FILE=import/nenga.csv)
+import-csv:
+	$(COMPOSE) exec backend python -m app.cli import-csv /data/$(FILE) $(if $(APPLY),--apply)
