@@ -153,6 +153,8 @@ def _set(monkeypatch, **values) -> None:
         "screen_fundamentals_enabled": False,
         "screen_stage2_enabled": False,
         "screen_stage3_enabled": False,
+        "weekly_picks_user_ids": "",
+        "watchlist_alert_enabled": False,
         "healthcheck_ping_base": "",
     }
     for key, value in {**defaults, **values}.items():
@@ -181,6 +183,7 @@ def test_build_scheduler_returns_none_when_all_disabled(monkeypatch):
             {"screen_stage1_enabled": True, "screen_stage2_enabled": True, "screen_stage3_enabled": True},
             ["screen_stage1", "screen_stage2", "screen_stage3"],
         ),
+        ({"weekly_picks_user_ids": "U1", "watchlist_alert_enabled": True}, ["weekly_picks", "watchlist_alert"]),
     ],
 )
 def test_build_scheduler_includes_only_enabled_jobs(monkeypatch, tmp_path, flags, expected):
@@ -232,3 +235,63 @@ async def test_interval_job_waits_one_period_before_first_run(tmp_path, monkeypa
 
     assert sleeps[:2] == [sched.STARTUP_DELAY.total_seconds(), 300.0]
     assert ran == ["health"]
+
+
+# --- 今週の注目銘柄 (PROPOSAL-0020 PR6) ---
+
+
+class _PicksClient:
+    def __init__(self) -> None:
+        self.pushes: list[tuple[str, str]] = []
+
+    async def push_flex(self, *, to, alt_text, contents) -> None:
+        self.pushes.append((to, alt_text))
+
+    async def push_text(self, *, to, text) -> None:  # pragma: no cover - flex が通るので使わない
+        self.pushes.append((to, text))
+
+
+def _picks(run_id: int):
+    from agents.screening.delivery import Pick, WeeklyPicks
+
+    return WeeklyPicks(run_id=run_id, base_date="2026-11-27", picks=(Pick("7203.T", "トヨタ", 1, "強気 / 確信度: 高", None),))
+
+
+async def test_weekly_picks_job_sends_each_run_once(monkeypatch, tmp_path):
+    from agents.screening import delivery
+    from services import line_client
+
+    client = _PicksClient()
+    current = {"picks": _picks(7)}
+
+    async def fake_picks():
+        return current["picks"]
+
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(config.settings, "weekly_picks_user_ids", "U1,U2")
+    monkeypatch.setattr(config.settings, "screen_stage3_enabled", True)
+    monkeypatch.setattr(delivery, "weekly_picks", fake_picks)
+    monkeypatch.setattr(line_client, "get_line_bot_client", lambda: client)
+
+    await sched._weekly_picks_job()
+    await sched._weekly_picks_job()  # 同じ回は 2 度送らない
+    assert [to for to, _ in client.pushes] == ["U1", "U2"]
+    current["picks"] = _picks(8)
+    await sched._weekly_picks_job()
+    assert len(client.pushes) == 4
+
+
+async def test_weekly_picks_job_waits_for_stage3(monkeypatch, tmp_path):
+    from agents.screening import delivery
+
+    async def none():
+        return None
+
+    monkeypatch.setattr(config.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(delivery, "weekly_picks", none)
+    monkeypatch.setattr(config.settings, "screen_stage3_enabled", True)
+    with pytest.raises(RuntimeError, match="段 3 の新しい回"):
+        await sched._weekly_picks_job()
+    # 段 3 を止めているときは再試行を繰り返さない
+    monkeypatch.setattr(config.settings, "screen_stage3_enabled", False)
+    await sched._weekly_picks_job()

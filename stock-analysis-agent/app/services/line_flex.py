@@ -479,3 +479,110 @@ def watchlist_bubble(*, items: list[dict]) -> dict:
             ],
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# 多段の絞り込み (PROPOSAL-0020 PR6): 保存した段 1 の点数 / 今週の注目銘柄
+# ---------------------------------------------------------------------------
+
+
+def _text(text: str, **kw: Any) -> dict:
+    return {"type": "text", "text": text, "wrap": True, **kw}
+
+
+def _note_bubble(title: str, text: str) -> dict:
+    """carousel の最後に付ける注意書き。"""
+    return {
+        "type": "bubble",
+        "size": "kilo",
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "sm",
+            "contents": [
+                _text(title, weight="bold", size="sm"),
+                _text(_truncate(text, 600), size="xs", color=_SUBTLE_COLOR),
+            ],
+        },
+    }
+
+
+def _analyze_button(ticker: str, label: str = "詳細分析") -> dict:
+    return {
+        "type": "button",
+        "style": "primary",
+        "color": _HEADER_COLOR_ACCENT,
+        "height": "sm",
+        "action": {"type": "message", "label": label, "text": f"分析 {ticker}"},
+    }
+
+
+def stored_screen_carousel(screen: Any, *, title: str) -> dict:
+    """保存した段 1 の点数 (agents.screening.delivery.StoredScreen) の carousel。最後に注意書き。"""
+    from agents.screening.delivery import SCREEN_DISCLAIMER, rank_phrase
+
+    bubbles = []
+    for item in list(screen.items)[: _MAX_RANK_BUBBLES]:
+        body: list[dict] = [
+            _text(
+                f"#{item.rank} {item.ticker}" if item.rank is not None else item.ticker,
+                weight="bold", size="lg", color=_HEADER_COLOR_ACCENT,
+            ),
+        ]
+        if item.name:
+            body.append(_text(_truncate(item.name, 40), size="sm", weight="bold"))
+        body.append(_text(rank_phrase(item), size="xs", color="#444444", margin="sm"))
+        if item.highlights:
+            body.append(_text("\n".join(f"• {h}" for h in item.highlights), size="xs", margin="md"))
+        bubbles.append(
+            {
+                "type": "bubble",
+                "size": "kilo",
+                "body": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": body},
+                "footer": {"type": "box", "layout": "vertical", "contents": [_analyze_button(item.ticker)]},
+            }
+        )
+    note = f"基準日 {screen.base_date}、{screen.n_scored} 銘柄に点数。\n"
+    if getattr(screen, "missing", ()):
+        note += "対象外: " + ", ".join(screen.missing) + "\n"
+    bubbles.append(_note_bubble(title, note + SCREEN_DISCLAIMER))
+    return {"type": "carousel", "contents": bubbles}
+
+
+def weekly_picks_carousel(picks: Any, *, report_urls: dict[str, str | None]) -> dict:
+    """今週の注目銘柄 (agents.screening.delivery.WeeklyPicks) の carousel。最後に注意書き。"""
+    from agents.screening.delivery import PICKS_DISCLAIMER
+
+    bubbles = []
+    for i, p in enumerate(list(picks.picks)[: _MAX_RANK_BUBBLES], start=1):
+        label = f"{p.name} ({p.ticker})" if p.name else p.ticker
+        body: list[dict] = [
+            _text(f"{i}. {_truncate(label, 40)}", weight="bold", size="md", color=_HEADER_COLOR_PRIMARY),
+            _text(p.verdict or "判断なし", size="sm", weight="bold", margin="sm"),
+        ]
+        reasons = [*p.highlights, *([_truncate(p.stage2_reason, 120)] if p.stage2_reason else [])]
+        if reasons:
+            body.append(_text("選ばれた理由", size="xs", color=_SUBTLE_COLOR, margin="md"))
+            body.append(_text("\n".join(f"• {r}" for r in reasons), size="xs"))
+        buttons: list[dict] = []
+        url = report_urls.get(p.ticker)
+        if url:
+            buttons.append(
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": _HEADER_COLOR_PRIMARY,
+                    "height": "sm",
+                    "action": {"type": "uri", "label": "📖 レポートを読む", "uri": url},
+                }
+            )
+        bubbles.append(
+            {
+                "type": "bubble",
+                "size": "kilo",
+                "body": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": body},
+                **({"footer": {"type": "box", "layout": "vertical", "contents": buttons}} if buttons else {}),
+            }
+        )
+    bubbles.append(_note_bubble(f"今週の注目銘柄 (基準日 {picks.base_date})", PICKS_DISCLAIMER))
+    return {"type": "carousel", "contents": bubbles}

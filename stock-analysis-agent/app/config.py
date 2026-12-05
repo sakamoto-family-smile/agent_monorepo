@@ -273,6 +273,35 @@ class Settings:
     # BACKFILL_MIN_AS_OF より前の基準日は断る (モデルの締め切り 2026-06 ごろ + 余裕 1 か月)
     backfill_enabled: bool = os.getenv("BACKFILL_ENABLED", "false").lower() == "true"
     backfill_min_as_of: str = os.getenv("BACKFILL_MIN_AS_OF", "2026-08-01")
+    # 運用への組み込み (§4.6、PR6)。どれも既定は今までどおり。
+    # SCREENER_SOURCE=scores にすると、LINE の「スクリーニング」(日本株・マイ) が保存した段 1 の点数を返す。
+    # 段 1 の回が SCREENER_MAX_AGE_DAYS 日より古い・ないときは、今までどおりその場で取得する (live)
+    screener_source: str = os.getenv("SCREENER_SOURCE", "live").lower()
+    screener_max_age_days: int = int(os.getenv("SCREENER_MAX_AGE_DAYS", "4"))
+    # 「今週の注目銘柄」を送る相手 (LINE userId の CSV)。空なら送らず、コマンドも使えない。
+    # 段 3 の曜日 (SCREEN_STAGE3_WEEKDAY) の WEEKLY_PICKS_TIME (JST) に、直近の段 3 の上位を送る
+    weekly_picks_user_ids: str = os.getenv("WEEKLY_PICKS_USER_IDS", "")
+    weekly_picks_time: str = os.getenv("WEEKLY_PICKS_TIME", "13:00")
+    # マイリストの見張り: 毎週 WATCHLIST_ALERT_WEEKDAY の WATCHLIST_ALERT_TIME (JST) に、段 1 の順位 (上位からの割合) が
+    # 前週から WATCHLIST_ALERT_MOVE 以上動いた銘柄を詳細に分析して知らせる。対象は WATCHLIST_ALERT_USER_IDS の人だけ。
+    # 1 人あたり週 WATCHLIST_ALERT_MAX_PER_USER 件、1 回の分析は全体で WATCHLIST_ALERT_MAX_ANALYSES 件まで
+    watchlist_alert_enabled: bool = os.getenv("WATCHLIST_ALERT_ENABLED", "false").lower() == "true"
+    watchlist_alert_user_ids: str = os.getenv("WATCHLIST_ALERT_USER_IDS", "")
+    watchlist_alert_weekday: int = int(os.getenv("WATCHLIST_ALERT_WEEKDAY", "5"))  # 0=月 … 5=土
+    watchlist_alert_time: str = os.getenv("WATCHLIST_ALERT_TIME", "07:00")
+    watchlist_alert_move: float = float(os.getenv("WATCHLIST_ALERT_MOVE", "0.30"))
+    watchlist_alert_max_per_user: int = int(os.getenv("WATCHLIST_ALERT_MAX_PER_USER", "3"))
+    watchlist_alert_max_analyses: int = int(os.getenv("WATCHLIST_ALERT_MAX_ANALYSES", "6"))
+    # 利用者の分析 (日本株) の後に、段 1 の順位と主な因子を決まった文で添える
+    analysis_screen_note_enabled: bool = os.getenv("ANALYSIS_SCREEN_NOTE_ENABLED", "false").lower() == "true"
+
+    @property
+    def weekly_picks_user_id_list(self) -> list[str]:
+        return [u.strip() for u in self.weekly_picks_user_ids.split(",") if u.strip()]
+
+    @property
+    def watchlist_alert_user_id_list(self) -> list[str]:
+        return [u.strip() for u in self.watchlist_alert_user_ids.split(",") if u.strip()]
 
     @property
     def health_notify_user_id_list(self) -> list[str]:
