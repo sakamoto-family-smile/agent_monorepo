@@ -186,6 +186,9 @@ class ScreenRun(Base):
     n_universe: Mapped[int] = mapped_column(Integer, nullable=False)
     n_scored: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[str] = mapped_column(String, server_default=_NOW)
+    # 段 2: 候補を選んだ段 1 の回と、点数を付けたモデル (gateway の別名)。段 1 は NULL (0009)
+    source_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    model: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("stage", "version", "base_date", name="uq_screen_runs_stage_version_date"),
@@ -206,6 +209,9 @@ class ScreenScore(Base):
     sector33: Mapped[str | None] = mapped_column(String, nullable=True)
     factors: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: 因子の値
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)  # 段 2 の理由 (段 1 は NULL)
+    # 段 2: 元の段 1 の順位と、モデルが挙げた注意点 (JSON の配列)。段 1 は NULL (0009)
+    prev_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    risks: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Fundamental(Base):

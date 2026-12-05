@@ -239,6 +239,21 @@ class Settings:
     fundamentals_from: str = os.getenv("FUNDAMENTALS_FROM", "")
     fundamentals_index_days: int = int(os.getenv("FUNDAMENTALS_INDEX_DAYS", "60"))
     fundamentals_max_docs: int = int(os.getenv("FUNDAMENTALS_MAX_DOCS", "1500"))
+    # 段 2 (PR4): 毎週 SCREEN_STAGE2_WEEKDAY の SCREEN_STAGE2_TIME (JST) に、直近の段 1 の上位
+    # SCREEN_STAGE1_TOP と、101 位以下からランダムな対照 SCREEN_STAGE2_CONTROLS を軽い LLM で点数付けし、
+    # 上位 SCREEN_STAGE2_TOP (同じ業種は 3 銘柄まで) に印を付ける。1 回に頼むのは SCREEN_STAGE2_MAX 件まで。
+    # SCREEN_STAGE2_MODEL は CLI が知っているモデル ID、SCREEN_STAGE2_GATEWAY_MODEL は gateway の別名。
+    # SCREEN_LLM_GATEWAY_KEY は予算を分けたキー (空なら PANEL_LLM_GATEWAY_KEY、それも空なら LLM_GATEWAY_KEY)
+    screen_stage2_enabled: bool = os.getenv("SCREEN_STAGE2_ENABLED", "false").lower() == "true"
+    screen_stage2_weekday: int = int(os.getenv("SCREEN_STAGE2_WEEKDAY", "5"))  # 0=月 … 5=土
+    screen_stage2_time: str = os.getenv("SCREEN_STAGE2_TIME", "06:00")
+    screen_stage2_max: int = int(os.getenv("SCREEN_STAGE2_MAX", "120"))
+    screen_stage2_controls: int = int(os.getenv("SCREEN_STAGE2_CONTROLS", "20"))
+    screen_stage2_top: int = int(os.getenv("SCREEN_STAGE2_TOP", "10"))
+    screen_stage2_concurrency: int = int(os.getenv("SCREEN_STAGE2_CONCURRENCY", "2"))
+    screen_stage2_model: str = os.getenv("SCREEN_STAGE2_MODEL", "claude-haiku-5-5")
+    screen_stage2_gateway_model: str = os.getenv("SCREEN_STAGE2_GATEWAY_MODEL", "stock-screen")
+    screen_llm_gateway_key: str = os.getenv("SCREEN_LLM_GATEWAY_KEY", "")
     # 詳細レポートの評価を早める (§4.5)。
     # A1: レポートに 5 営業日の判断も書かせる (プロンプトの版が変わる)
     short_verdict_enabled: bool = os.getenv("SHORT_VERDICT_ENABLED", "false").lower() == "true"

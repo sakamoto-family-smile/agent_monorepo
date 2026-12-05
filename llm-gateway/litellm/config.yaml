@@ -13,6 +13,10 @@ model_list:
   - model_name: stock-eval-light
     litellm_params:
       model: anthropic/claude-haiku-5-5
+  # 多段の絞り込みの段 2 (PROPOSAL-0020 §4.3)。毎週 120 件ほど、有報の抜粋と数字から点数を付ける軽いモデル
+  - model_name: stock-screen
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

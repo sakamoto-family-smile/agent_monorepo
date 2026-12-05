@@ -239,3 +239,33 @@ def parse_financials_csv(zip_bytes: bytes, *, document_id: str | None = None) ->
         shares_issued=issued,
         treasury_shares=num(_TREASURY, instant, statement=False),
     )
+
+
+# 段 2 の軽い LLM に読ませる文章のブロック (PROPOSAL-0020 PR4)。有報・半期報告書の同じ要素
+_TEXT_SECTIONS = {
+    "business_risks": "BusinessRisksTextBlock",
+    "management_analysis": "ManagementAnalysisOfFinancialPositionOperatingResultsAndCashFlowsTextBlock",
+}
+
+
+def parse_text_sections(zip_bytes: bytes, *, max_chars: int = 3000) -> dict[str, str]:
+    """type=5 の zip から「事業等のリスク」「経営者による分析」の文章を、空白を詰めて ``max_chars`` 字まで返す。
+
+    見つからない項目は入れない。読めなければ空の dict。
+    """
+    try:
+        rows = _read_rows(zip_bytes)
+    except (zipfile.BadZipFile, UnicodeDecodeError, KeyError) as exc:
+        logger.warning("invalid EDINET CSV zip for text sections: %s", exc)
+        return {}
+    wanted = {element: key for key, element in _TEXT_SECTIONS.items()}
+    out: dict[str, str] = {}
+    for r in rows:
+        if len(r) < 9 or r[2] != _FILING:
+            continue
+        key = wanted.get(r[0].split(":")[-1])
+        if key and key not in out:
+            text = " ".join(r[8].replace("　", " ").split())
+            if text:
+                out[key] = text[:max_chars]
+    return out

@@ -9,7 +9,7 @@ import io
 import zipfile
 from datetime import date
 
-from edinet_client import CsvFinancials, parse_financials_csv
+from edinet_client import CsvFinancials, parse_financials_csv, parse_text_sections
 
 HEADER = ["要素ID", "項目名", "コンテキストID", "相対年度", "連結・個別", "期間・時点", "ユニットID", "単位", "値"]
 
@@ -176,3 +176,27 @@ def test_us_gaap_company_reads_summary_of_business_results() -> None:
     got = parse_financials_csv(_zip(rows))
     assert (got.net_sales, got.prior_net_sales, got.operating_profit, got.net_profit) == (1000, 900, 70, 35)
     assert (got.equity, got.total_assets) == (2000, 2700)
+
+
+# --- 文章のブロック (段 2 の入力。PROPOSAL-0020 PR4) ---
+
+
+def test_text_sections_reads_risks_and_management_analysis_and_trims() -> None:
+    long = "あ" * 5000
+    body = _zip(
+        [
+            *DEI,
+            ("jpcrp_cor:BusinessRisksTextBlock", "FilingDateInstant", "３ 【事業等のリスク】 当社は　為替の変動に\n\n影響を受けます。"),
+            ("jpcrp_cor:ManagementAnalysisOfFinancialPositionOperatingResultsAndCashFlowsTextBlock", "FilingDateInstant", long),
+            ("jpcrp_cor:OverviewOfCorporateGovernanceTextBlock", "FilingDateInstant", "読まない"),
+        ]
+    )
+    sections = parse_text_sections(body, max_chars=100)
+    assert sections["business_risks"] == "３ 【事業等のリスク】 当社は 為替の変動に 影響を受けます。"
+    assert len(sections["management_analysis"]) == 100
+    assert set(sections) == {"business_risks", "management_analysis"}
+
+
+def test_text_sections_missing_or_broken_zip_is_empty() -> None:
+    assert parse_text_sections(_zip(DEI)) == {}
+    assert parse_text_sections(b"not a zip") == {}
