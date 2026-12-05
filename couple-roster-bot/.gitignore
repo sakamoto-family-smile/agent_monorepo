@@ -1,0 +1,11 @@
+# 実データ (DB・バックアップ) はリポジトリに入れない
+data/
+# ローカル本番の設定 (秘密情報を含む)。雛形 (*.example) だけ追跡する
+config/*.env
+config/*.json.key
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft |
+| **Status** | Implementing |
 | **Author** | @sakamoto-family-smile |
 | **Created** | 2026-12-05 |
 | **Updated** | 2026-12-05 |
@@ -470,6 +470,7 @@ SQLite + SQLAlchemy にして、Postgres では CI で同じテストを流す�
 |---|---|---|
 | 2026-12-05 | Draft | 初稿。PR #223 の試作を、DB を正本・Mac mini で稼働・Cloud Run でも動く構成・スプレッドシートへの書き出しに作り直す方針で書いた |
 | 2026-12-05 | Draft | スプレッドシートからの取り込み（確認画面つき）と重複の判定（登録・取り込み・`重複` コマンド）を追加 |
+| 2026-12-05 | PR1 | 骨組み・DB（SQLite / Postgres の両方でテスト）・Webhook・`検索` / `一覧` / `使い方`・compose と Funnel。動作確認用に CLI の `add` / `search` を足した。検索語は「次へ」の postback に入れるため 25 文字まで |
 
 ### 実装フェーズ
 

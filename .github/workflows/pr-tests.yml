@@ -33,6 +33,7 @@ jobs:
       video_understanding:  ${{ steps.detect.outputs.video_understanding }}
       llm_eval:             ${{ steps.detect.outputs.llm_eval }}
       stock_factors:        ${{ steps.detect.outputs.stock_factors }}
+      couple_roster_bot:    ${{ steps.detect.outputs.couple_roster_bot }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,6 +123,12 @@ jobs:
             echo "edinet_client=true" >> "$GITHUB_OUTPUT"
           else
             echo "edinet_client=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if echo "$CHANGED" | grep -q '^couple-roster-bot/'; then
+            echo "couple_roster_bot=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "couple_roster_bot=false" >> "$GITHUB_OUTPUT"
           fi
 
           if echo "$CHANGED" | grep -q '^golf-notes-agent/'; then
@@ -1097,6 +1104,52 @@ jobs:
       - name: Run ruff
         run: uv run ruff check stock_factors tests
 
+  # ── couple-roster-bot (PROPOSAL-0021) ──────────────────────────────────────
+  # Mac mini は SQLite、Cloud Run は Postgres。同じテストを両方の DB で流す
+  test-couple-roster-bot:
+    name: Test / couple-roster-bot
+    needs: detect-changes
+    if: needs.detect-changes.outputs.couple_roster_bot == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: couple-roster-bot
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      # LINE は偽物に差し替えるので、ネットワークは使わない
+      - name: Run tests (SQLite + Postgres)
+        env:
+          ROSTER_TEST_POSTGRES_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres
+        run: uv run pytest tests/ --tb=short -v --no-header
+
+      - name: Run ruff
+        run: uv run ruff check app tests migrations
+
   ci-result:
     name: CI result
     if: always()
@@ -1123,6 +1176,7 @@ jobs:
       - test-video-understanding
       - test-llm-eval
       - test-stock-factors
+      - test-couple-roster-bot
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any job failed or was cancelled
