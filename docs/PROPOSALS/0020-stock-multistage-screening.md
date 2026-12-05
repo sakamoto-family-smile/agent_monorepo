@@ -7,7 +7,7 @@
 | **Created** | 2026-11-29 |
 | **Updated** | 2026-12-02 |
 | **Target** | stock-analysis-agent + llm-gateway（llm-eval） |
-| **Related PRs** | #298, #300, #303, #305, #307 |
+| **Related PRs** | #298, #300, #303, #305, #307, #313 |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
@@ -196,6 +196,7 @@ llm-eval
 | `screen_stats` | 段・版・週ごとの IC、上位 10% の超過、対照との差、信頼区間 |
 | `outcomes_short` | 5 営業日の判断の採点（既存の `outcomes` は変えない） |
 | `outcomes_resid` | 因子を除いた個別部分のリターンと、その採点 |
+| `screen_run_info` | 回の作られた時刻・元の回・モデル（PR5。仮想売買の `funnel_s1` / `funnel_s2` の約定日を決める） |
 | `screen_bars` | 過去の検証に使う日足（調整後の終値・出来高）。1 銘柄 1 行に圧縮して持ち、取り直さない |
 
 ### 4.3 段 2 の軽い LLM
@@ -336,6 +337,9 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | `SCREEN_STAGE2_CONTROLS` / `SCREEN_STAGE2_TOP` / `SCREEN_STAGE2_WEEKDAY` / `SCREEN_STAGE2_TIME` | `20` / `10` / `5`（土） / `06:00` | 段 2 の対照の数・印を付ける数・曜日と時刻（PR4） |
 | `SCREEN_STAGE2_MODEL` / `SCREEN_STAGE2_GATEWAY_MODEL` / `SCREEN_LLM_GATEWAY_KEY` | `claude-haiku-5-5` / `stock-screen` / 空 | 段 2 のモデル（CLI のモデル ID と gateway の別名）と、予算を分けたキー（空ならパネルのキー）（PR4） |
 | `SCREEN_STAGE3_ENABLED` / `SCREEN_STAGE3_TOP` / `SCREEN_STAGE3_CONTROLS` | `false` / `10` / `5` | 段 3 |
+| `SCREEN_STAGE3_WEEKDAY` / `SCREEN_STAGE3_TIME` / `SCREEN_STAGE3_MAX` | `5`（土） / `10:00` / `15` | 段 3 の曜日と時刻（固定パネル・再実行の後）と、1 回に頼む詳細レポートの上限（費用の上限）（PR5） |
+| `SCREEN_STAGE3_RANK_ENABLED` | `true` | 段 3 のレポートがそろった後に、軽いモデルで全件に順位を付ける（B3。段 2 のモデルとキー）（PR5） |
+| `EVAL_FUNNEL_MARGIN` | `0.005` | 段の上乗せで「前の段よりこの幅以上は悪くない」かを確かめる幅（C2、21 営業日のリターン）。llm-eval の設定（PR5） |
 | `SHORT_VERDICT_ENABLED` | `false` | レポートに 5 営業日の判断も書かせる（プロンプトの版が変わる） |
 | `BACKFILL_FROM` / `BACKFILL_MAX` | 空 / `0` | 学習の締め切りより後の期間の分析の開始日と件数の上限。CLI（`llm-eval backfill`）から流す。llm-eval の設定 |
 | `BACKFILL_MODEL_CUTOFF` | `2026-06-30` | 分析に使うモデルの学習の締め切り。`BACKFILL_FROM` は、その翌月を余裕に取った次の月の 1 日以降（2026-08-01）にする。llm-eval の設定 |
@@ -419,6 +423,7 @@ LLM が過去の日付で試せないのは、学習データに結果が含ま�
 | 2026-12-03 | PR3 | 段 1 の版 2（`s1-v2`）: EDINET の決算の数字（有報・半期・第 2 四半期報告書を XBRL の CSV で読む。提出日の翌日から使う）と、割安さ（`earnings_yield`・`book_yield`）・質（`roe`・`margin_change`）・業績の変化（`profit_growth`）の因子、規模（`log_mcap`。点数には入れず、個別部分の回帰に使う）。Alembic `0008_fundamentals`、毎晩の取り込み（書類一覧を少しずつさかのぼる）、`GET /internal/fundamentals`、`backtest-screen --version s1-v2`。会社予想の修正は EDINET にないので入れていない。過去の検証は、EDINET の取得の重さから、2020-12〜2026-09 にユニバースに入った 2,486 銘柄のうち無作為の 1,000 銘柄（書類 12,533 通）で行い、版 1 も同じ銘柄で比べた（71 か月、生き残りの偏りあり）。IC は版 2 で 0.079（95% 区間 0.055〜0.102）、版 1 で 0.074。月ごとの差は +0.004（−0.007〜+0.015）で、偶然と区別できない。上位 10% の超過は月 +0.58%（版 1 は +0.21%）、上位 100 の TOPIX 比は月 +0.17%（版 1 は −0.16%。差は +0.33%、0.01〜0.65%）。因子ごとの IC は PBR の逆数 0.118・PER の逆数 0.101 と高いが、ROE・利益率の変化・利益の伸びは 0 前後で、等しい重みで薄まっている。重みは固定（学習しない）ので、ウォークフォワードの代わりに期間の前半・後半を分けて見た（前半 0.068、後半 0.089） |
 | 2026-12-05 | PR3 の修正 | 版 2 で決算の数字のない銘柄が、値動きの因子だけの平均で上位に浮く問題を直した。決算の 5 因子は、値がなければ業種の中の中立の順位（0.5）で埋めてから平均する（点数を付けるかどうかは埋める前の因子の数で決める）。値のそろった銘柄の点数は変わらないので、版は `s1-v2` のまま（版 2 は既定で無効で、本番ではまだ有効にしていない）。銘柄ごとの値のあった因子の数を、段 1 の点数の `factors` に `n_factors` として残す。PR3 の過去の検証の数字は埋める前のもの |
 | 2026-12-05 | PR4 | 段 2（`s2-v1`）: 毎週土曜 06:00 に、直近の段 1 の回の上位 100 と、選ばれなかった銘柄（101 位以下）から基準日で種を決めたランダムな対照 20 を、軽いモデル（gateway の別名 `stock-screen` → Claude Haiku 5.5、専用のキー `stock-analysis-screen` は `make screen-key`）で点数付けし、上位 10（同じ業種は 3 まで）に印を付ける。入力は段 1 の因子の値・直近の決算の数字・直近の有報の「事業等のリスク」「経営者による分析」の抜粋（各 2,500 字まで。PR3 の取り込みで cache した CSV の zip から読む。`edinet-client` に `parse_text_sections`）。段 1 の順位と対照かどうかはモデルに見せない（段 1 に引きずられないように）。印を付けるのは段 1 の上位からだけで、対照は採点のためだけに使う。Alembic `0009_screen_stage2`（`screen_runs.source_run_id`・`model`、`screen_scores.prev_rank`・`risks` を足すだけ）。llm-eval は段 2 の回を基準日の曜日によらず採点し、`screen_stats.detail.stage2` に段 1 の上位・対照の群の中の IC（`ic_within`）、同じ候補での段 1 の点数の IC、段 2 の上位 10 と段 1 の順位だけで選んだ 10 の超過の差（`lift`）、上位と対照の差を残す。`screen-summary` は段ごとに分けた。週次まとめへの段ごとの上乗せは PR5。実データ（2026-12-03 の段 1、候補 25 = 上位 20 + 対照 5）で 25 件を流し、約 1.5 分・0.05 USD（120 件なら週 0.25 USD ほど）。提案からの変更: 別名とキーの名前は提案どおり。`SCREEN_STAGE2_CONTROLS` / `SCREEN_STAGE2_TOP` / `SCREEN_STAGE2_WEEKDAY` / `SCREEN_STAGE2_TIME` / `SCREEN_STAGE2_MODEL` / `SCREEN_STAGE2_GATEWAY_MODEL` / `SCREEN_LLM_GATEWAY_KEY` を足した。点数は 0.1 刻みで頼む（試しに刻みを指定しないと 0.5 などに固まり、同点が多かった） |
+| 2026-12-05 | PR5 | 段 3（`s3-v1`）と段ごとの上乗せ。エージェント: 毎週土曜 10:00（固定パネル・再実行の後、同じロックで順に）に、直近の段 2 の上位 10 と、段 2 で選ばれなかった段 1 の上位（段 2 の中位・下位）から基準日で種を決めたランダムな対照 5 を、ふつうの詳細レポート（検索あり）で分析する（run_kind は `funnel` / `funnel_control`、`panel_version` に `s3-v1:<段 2 の回>`、キーは `PANEL_LLM_GATEWAY_KEY`、LINE には送らない）。続けて 3 回失敗したら残りは頼まず、失敗があれば回を保存せずに例外にし、再試行では印の付いたレポートのある銘柄を飛ばす。そろったら軽いモデルに 1 回だけ全件の順位を付けさせる（B3。対照かどうかと段 2 の順位は見せず、並びは種を決めて混ぜる。答えが崩れても回は保存）。点数は判断（強気 +1・中立 0・弱気 −1）に確信度の重み（0019 の long_only と同じ 1.0 / 0.6 / 0.3）、`factors` に段 2 の点数・B3 の点数（1 位 1、最下位 0）・レポートの ID。Alembic は足さない（レポートとの対応は `panel_version` と `factors.report_id`）。llm-eval: 段 3 の回の採点に `screen_stats.detail.stage3`（15 件の判断の IC、B3 の IC、同じ候補での段 2 の点数の IC、段 2 の上位を long_only で持った超過と等しい重みで持った超過の差 `lift`、上位 − 対照、強気 − 弱気）。仮想売買に `funnel_s1`（週の最後の営業日の段 1 の上位 20 を等しい重み、範囲 `screen_s1`）・`funnel_s2`（段 2 の上位、`screen_s2`）・`funnel_s3`（段 3 の上位のレポートを long_only、`funnel`。対照は売買しない）を足し、どれもパネルと同じく組に元本の 1/4。約定日のために `screen_run_info`（回の作られた時刻）を足した。C1 は正規の混合による常に有効な区間（Robbins の混合。分散は Newey–West のラグ 4 で置き換える近似、12 週で最も狭くなるように調整）、C2 は区間の下限が `−EVAL_FUNNEL_MARGIN`（0.5%）を上回れば「悪くない」。段の上乗せ（段 2 − 段 1、段 3 − 段 2。費用なしの 21 営業日の超過）に使い、週次まとめと `llm-eval funnel-summary` に出す。プロンプトやモデルの版の採用に C2 を使うのは、新旧比較を入れる 0018 PR5 で（関数は `llm_eval/seqtest.py`）。週次まとめは段 3 の分析の件数を出し、データ源の失敗・PSI には入れるが、判断の割合の検査には入れない（選ぶ銘柄が週ごとに変わるため）。実データでは、合成した段 1・2 の回（実在の 30 銘柄、基準日 2026-10-30）から上位 1・対照 1 を本物のモデルで分析し（1 件約 1 分、2 件で 0.44 USD）、B3 を 1 回、llm-eval の取り込み・段 3 の採点・`funnel-summary`・週次まとめ・`sim` まで通した。gateway のキーの予算が数 USD と小さいと、詳細レポートを数件流した後に軽い呼び出しが予算の事前確認で断られることがあった（本番のパネル用のキーは 50 USD なので影響は小さい） |
 
 ### 実装の順番
 

@@ -254,6 +254,18 @@ class Settings:
     screen_stage2_model: str = os.getenv("SCREEN_STAGE2_MODEL", "claude-haiku-5-5")
     screen_stage2_gateway_model: str = os.getenv("SCREEN_STAGE2_GATEWAY_MODEL", "stock-screen")
     screen_llm_gateway_key: str = os.getenv("SCREEN_LLM_GATEWAY_KEY", "")
+    # 段 3 (PR5): 毎週 SCREEN_STAGE3_WEEKDAY の SCREEN_STAGE3_TIME (JST) に、直近の段 2 の上位 SCREEN_STAGE3_TOP と、
+    # 段 2 で選ばれなかった中位・下位からランダムな対照 SCREEN_STAGE3_CONTROLS を詳細レポートで分析する
+    # (run_kind=funnel / funnel_control。LINE には送らない)。1 回に頼むのは SCREEN_STAGE3_MAX 件まで (費用の上限)。
+    # キーはパネルと同じ PANEL_LLM_GATEWAY_KEY (予算を分けたキー)。固定パネル・再実行とは重ならないように順に流す。
+    # SCREEN_STAGE3_RANK_ENABLED は、そろった 15 件を軽いモデルに 1 回で順位付けさせる (B3。段 2 のモデルとキーを使う)
+    screen_stage3_enabled: bool = os.getenv("SCREEN_STAGE3_ENABLED", "false").lower() == "true"
+    screen_stage3_weekday: int = int(os.getenv("SCREEN_STAGE3_WEEKDAY", "5"))  # 0=月 … 5=土
+    screen_stage3_time: str = os.getenv("SCREEN_STAGE3_TIME", "10:00")
+    screen_stage3_top: int = int(os.getenv("SCREEN_STAGE3_TOP", "10"))
+    screen_stage3_controls: int = int(os.getenv("SCREEN_STAGE3_CONTROLS", "5"))
+    screen_stage3_max: int = int(os.getenv("SCREEN_STAGE3_MAX", "15"))
+    screen_stage3_rank_enabled: bool = os.getenv("SCREEN_STAGE3_RANK_ENABLED", "true").lower() == "true"
     # 詳細レポートの評価を早める (§4.5)。
     # A1: レポートに 5 営業日の判断も書かせる (プロンプトの版が変わる)
     short_verdict_enabled: bool = os.getenv("SHORT_VERDICT_ENABLED", "false").lower() == "true"

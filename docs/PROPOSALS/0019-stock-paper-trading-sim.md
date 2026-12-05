@@ -364,6 +364,7 @@ PROPOSAL-0020（多段の絞り込み）を入れたら、段ごとの上位を�
 | 2026-11-29 | Draft | 初稿 |
 | 2026-11-29 | Draft | 段ごとの戦略（0020 の多段の絞り込み）を足した |
 | 2026-12-02 | Implementing | PR1。設計からの変更: ① 戦略の定義は YAML ではなく `llm_eval/resources/sim_strategies.json`（依存を増やさない）。② `random` との比較とブロック・ブートストラップは純粋な関数で軽いので PR1 に入れた（`band_exit` は PR2 のまま）。③ `random` の p 値は、費用と株数の丸めを除いた線形の近似（重み × 枠 × 超過リターン）で、実際の損益も同じ近似で比べる。④ 組の資金は元本の 1/4 の定額（損益を次の組に回さない）。⑤ `scope` は `panel` / `user` だけ。`panel:it` などの群と利用者ごとの集計は、llm-eval の `report_snapshots` に群・利用者が無いので後の PR。⑥ 米国株の分析は PR1 では数えない。⑦ 始値は stock-factors の `download_bars` に `fields` を足して取る |
+| 2026-12-05 | Implementing | 0020 PR5 で `funnel_s1`（週の最後の営業日の段 1 の上位 20 を等しい重み、範囲 `screen_s1`）・`funnel_s2`（段 2 の上位、`screen_s2`）・`funnel_s3`（段 3 の上位のレポートを long_only、範囲 `funnel`。段 3 の対照は売買しない）を足した。どれもパネルと同じく組に元本の 1/4。段 1・2 の上位は負の ID の買いの判断として並べ、回の作られた時刻の後の最初の寄り付きで買う。段ごとの上乗せの常に有効な区間と「負けていない」かの判定は 0020 の `llm-eval funnel-summary` と週次まとめ |
 
 ### 実装の順番
 

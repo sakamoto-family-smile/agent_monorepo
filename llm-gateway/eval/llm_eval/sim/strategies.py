@@ -19,7 +19,8 @@ from llm_eval.sim.db import ensure_tables, sim_strategies
 from llm_eval.sim.engine import Strategy
 
 KINDS = ("long_only", "long_short", "equal", "topix")
-SCOPES = ("panel", "user")
+# panel / user / funnel はレポート、screen_s1 / screen_s2 は多段の絞り込みの段 1・2 の上位 (PROPOSAL-0020 PR5)
+SCOPES = ("panel", "user", "funnel", "screen_s1", "screen_s2")
 
 
 class StrategyVersionError(RuntimeError):

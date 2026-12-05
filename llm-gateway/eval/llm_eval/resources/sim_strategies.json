@@ -1,5 +1,5 @@
 {
-  "_comment": "仮想売買の戦略 (PROPOSAL-0019 §4.2)。中身を変えたら version を上げる。登録した日より前の分析は数えない",
+  "_comment": "仮想売買の戦略 (PROPOSAL-0019 §4.2、funnel_* は 0020 PR5)。中身を変えたら version を上げる。登録した日より前の分析は数えない",
   "strategies": [
     {
       "name": "long_only",
@@ -32,6 +32,30 @@
       "weights": {},
       "scopes": ["panel", "user"],
       "description": "基準。元本をすべて 1306.T で持つ"
+    },
+    {
+      "name": "funnel_s1",
+      "version": 1,
+      "kind": "equal",
+      "weights": {},
+      "scopes": ["screen_s1"],
+      "description": "多段の絞り込み (0020)。週の最後の営業日の段 1 の上位 20 (順位の上から) を等しい重みで買う"
+    },
+    {
+      "name": "funnel_s2",
+      "version": 1,
+      "kind": "equal",
+      "weights": {},
+      "scopes": ["screen_s2"],
+      "description": "段 2 の上位 (印の付いた銘柄) を等しい重みで買う"
+    },
+    {
+      "name": "funnel_s3",
+      "version": 1,
+      "kind": "long_only",
+      "weights": {"high": 1.0, "medium": 0.6, "low": 0.3},
+      "scopes": ["funnel"],
+      "description": "段 3 の上位の詳細レポートで強気だった銘柄を long_only の決まりで買う (対照は売買しない)"
     }
   ]
 }

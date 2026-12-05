@@ -1,7 +1,7 @@
 """仮想売買を最初から計算し直して保存する (PROPOSAL-0019 §4.1)。
 
-    report_snapshots (パネル・利用者の分析) → 始値・終値の取り直し → 約定 → 戦略ごとの持ち高
-      → sim_trades / sim_nav / sim_stats を置き換える
+    report_snapshots (パネル・利用者・段 3 の分析) と、多段の絞り込みの段 1・2 の上位 (PROPOSAL-0020 PR5)
+      → 始値・終値の取り直し → 約定 → 戦略ごとの持ち高 → sim_trades / sim_nav / sim_stats を置き換える
 
 途中の状態は持たないので、価格の訂正や戦略の追加にも同じ手順で対応できる。
 戦略は登録した日時より後の分析だけを数える (``since`` を渡すと、その日からの参考の計算を保存せずに返す)。
@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 import numpy as np
 import pandas as pd
@@ -22,11 +22,13 @@ from sqlalchemy.engine import Engine
 from llm_eval.checks import parse_created_at
 from llm_eval.db import report_snapshots
 from llm_eval.prices import TOPIX
+from llm_eval.screen_db import screen_run_info, screen_runs, screen_snapshots
 from llm_eval.sim import bars as bars_mod
 from llm_eval.sim import metrics
 from llm_eval.sim.config import SimSettings
 from llm_eval.sim.db import ensure_tables, sim_nav, sim_stats, sim_trades
 from llm_eval.sim.engine import (
+    COHORT_SCOPES,
     JST,
     Bars,
     Costs,
@@ -39,19 +41,26 @@ from llm_eval.sim.engine import (
     nav_series,
     slots_for,
 )
+from llm_eval.sim.strategies import SCOPES as STRATEGY_SCOPES
 from llm_eval.sim.strategies import load_definitions, register, to_strategy
 
 log = logging.getLogger(__name__)
 
-SCOPES = ("panel", "user")
+# 売買に数えるレポートの種類。段 3 の対照 (funnel_control)・再実行・過去の日付の分析は数えない
+SCOPES = ("panel", "user", "funnel")
+# 多段の絞り込みの段ごとの範囲と、段 1 で買う上位の数 (PROPOSAL-0020 §4.4)
+SCREEN_SCOPES = {1: "screen_s1", 2: "screen_s2"}
+STAGE1_TOP = 20
+# PR5 より前に取り込んだ回は作られた時刻がないので、基準日の段 1 の計算の時刻 (20:00 JST) とみなす
+SCREEN_DEFAULT_TIME = time(20, 0)
 # β を出すのに約 1 年分の日足が要る
 HISTORY_DAYS = 400
 MIN_ANNUALIZE_DAYS = 20
-TOPIX_BASELINE = Strategy(name="topix", version=0, kind="topix", scopes=SCOPES)
+TOPIX_BASELINE = Strategy(name="topix", version=0, kind="topix", scopes=STRATEGY_SCOPES)
 
 
 def load_signals(engine: Engine) -> list[Signal]:
-    """判断のあるパネル・利用者の日本株の分析。再実行 (replay) と米国株は数えない。"""
+    """判断のあるパネル・利用者・段 3 の日本株の分析と、段 1・2 の上位。再実行 (replay) と米国株は数えない。"""
     with engine.connect() as conn:
         rows = conn.execute(
             select(report_snapshots).where(
@@ -75,7 +84,56 @@ def load_signals(engine: Engine) -> list[Signal]:
                 end_date=r.end_date,
             )
         )
+    out += load_screen_signals(engine)
     return sorted(out, key=lambda s: (s.created_at, s.report_id))
+
+
+def load_screen_signals(engine: Engine) -> list[Signal]:
+    """週の最後の営業日の段 1 の上位 20 と、段 2 の上位 (印の付いた銘柄) を、買う判断として並べる。
+
+    ID はレポートと重ならないよう負の数 (−(回 × 1000 + 順番))。作られた時刻より後の最初の寄り付きで買う。
+    """
+    with engine.connect() as conn:
+        runs = conn.execute(
+            select(screen_runs, screen_run_info.c.created_at)
+            .join(screen_run_info, screen_run_info.c.run_id == screen_runs.c.run_id, isouter=True)
+            .where(
+                screen_runs.c.stage.in_(tuple(SCREEN_SCOPES)),
+                screen_runs.c.week_end.is_(True),
+                screen_runs.c.status.in_(("pending", "scored")),
+            )
+        ).all()
+        if not runs:
+            return []
+        snaps = conn.execute(
+            select(screen_snapshots).where(screen_snapshots.c.run_id.in_([r.run_id for r in runs]))
+        ).all()
+    by_run: dict[int, list] = {}
+    for row in snaps:
+        by_run.setdefault(row.run_id, []).append(row)
+    out = []
+    for run in runs:
+        rows = by_run.get(run.run_id, [])
+        if run.stage == 1:
+            picks = sorted((r for r in rows if r.rank is not None), key=lambda r: r.rank)[:STAGE1_TOP]
+        else:
+            picks = sorted((r for r in rows if r.selected and not r.control), key=lambda r: (r.rank or 10**6))
+        created = parse_created_at(run.created_at) or datetime.combine(run.base_date, SCREEN_DEFAULT_TIME, tzinfo=JST)
+        for i, r in enumerate(picks):
+            if not r.ticker.upper().endswith(".T"):
+                continue
+            out.append(
+                Signal(
+                    report_id=-(run.run_id * 1000 + i + 1),
+                    ticker=r.ticker,
+                    created_at=created,
+                    stance="bullish",
+                    confidence=None,
+                    scope=SCREEN_SCOPES[run.stage],
+                    base_date=run.base_date,
+                )
+            )
+    return out
 
 
 def _annualize(ret: float, days: int) -> float | None:
@@ -107,7 +165,7 @@ def evaluate(
         **metrics.trade_stats(legs),
     }
     nav = pd.DataFrame()
-    if scope == "panel":
+    if scope in COHORT_SCOPES:
         capital = settings.capital
         nav = nav_series(legs, bars, capital, as_of)
         base_nav = nav_series(base_legs, bars, capital, as_of)
@@ -154,7 +212,7 @@ def _signal_tests(
     hedged = strategy.kind == "long_short"
     slots = slots_for(executions, scope, settings.capital, settings.user_notional)
     groups = metrics.cohorts(executions, strategy, slots, hedged)
-    if scope != "panel":
+    if scope not in COHORT_SCOPES:
         # 利用者の分析は時刻がまちまちなので、全体を 1 つの組とみなして入れ替える
         groups = [
             metrics.Cohort(

@@ -33,6 +33,17 @@ screen_runs = Table(
     Column("ingested_at", DateTime(timezone=True), nullable=False),
 )
 
+# 回の作られた時刻と元の回 (段 2・3)。仮想売買 (0019 の funnel_*) の約定日を決めるのに使う (PR5)。
+# PR5 より前に取り込んだ回は行がない (基準日の 20:00 に作られたとみなす)
+screen_run_info = Table(
+    "screen_run_info",
+    metadata,
+    Column("run_id", Integer, primary_key=True, autoincrement=False),
+    Column("created_at", String),  # エージェントの created_at (UTC の "YYYY-MM-DD HH:MM:SS")
+    Column("source_run_id", Integer),
+    Column("model", String),
+)
+
 screen_snapshots = Table(
     "screen_snapshots",
     metadata,
