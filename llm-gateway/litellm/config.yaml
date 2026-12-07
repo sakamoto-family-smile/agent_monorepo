@@ -21,6 +21,26 @@ model_list:
   - model_name: roster-ocr
     litellm_params:
       model: anthropic/claude-sonnet-5-5
+  # fujisawa-info-bot / fujisawa-platform の Vertex AI。認証は litellm コンテナにだけ置く Vertex 専用の
+  # サービスアカウントの鍵 (roles/aiplatform.user)。アプリは GCP の認証情報を持たない
+  # 知識ベースの埋め込み。pgvector に入っているベクトルと同じモデル・768 次元のまま変えない。
+  # 今の VertexEmbeddingClient は task_type を付けずに呼んでいるので、ここでも付けない
+  - model_name: fujisawa-embedding
+    litellm_params:
+      model: vertex_ai/text-embedding-004
+      vertex_project: os.environ/VERTEX_PROJECT
+      vertex_location: os.environ/VERTEX_LOCATION
+      vertex_credentials: os.environ/VERTEX_CREDENTIALS
+    model_info:
+      mode: embedding
+  # 藤沢の回答。Cloud Run の既定 (terraform の llm_provider=vertex_gemini) と同じ Gemini。
+  # Vertex の Claude のクォータが取れたら、model を vertex_ai/claude-... に替えるだけでよい (アプリ側は別名のまま)
+  - model_name: fujisawa-answer
+    litellm_params:
+      model: vertex_ai/gemini-2.5-flash
+      vertex_project: os.environ/VERTEX_PROJECT
+      vertex_location: os.environ/VERTEX_LOCATION
+      vertex_credentials: os.environ/VERTEX_CREDENTIALS
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

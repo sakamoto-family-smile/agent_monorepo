@@ -326,3 +326,44 @@ class TestMakeEmbedder:
             "model": "text-embedding-004",
             "dimension": 768,
         }
+
+    @staticmethod
+    def _config(**overrides: Any) -> cli.EtlConfig:
+        base: dict[str, Any] = {
+            "db_host": "h",
+            "db_user": "u",
+            "db_password": "p",
+            "user_agent": "ua/0.1 (https://example.com)",
+            "sitemap_url": "https://example.com/sitemap.xml",
+        }
+        return cli.EtlConfig(**{**base, **overrides})
+
+    def test_returns_gateway_when_provider_gateway(self) -> None:
+        from fujisawa_platform.knowledge_base import GatewayEmbeddingClient
+
+        config = self._config(
+            embedding_provider="gateway",
+            llm_gateway_url="http://litellm:4000",
+            llm_gateway_key="sk-virtual",
+            # gateway のときは vertex_project_id があっても使わない
+            vertex_project_id="my-project",
+        )
+        embedder = cli._make_embedder(config)
+        assert isinstance(embedder, GatewayEmbeddingClient)
+        assert embedder.dimension == 768
+
+    def test_gateway_requires_url_and_key(self) -> None:
+        config = self._config(embedding_provider="gateway", llm_gateway_url="http://litellm:4000")
+        with pytest.raises(ValueError, match="LLM_GATEWAY_KEY"):
+            cli._make_embedder(config)
+
+    def test_explicit_mock_ignores_vertex_project_id(self) -> None:
+        from fujisawa_platform.knowledge_base import MockEmbeddingClient
+
+        config = self._config(embedding_provider="mock", vertex_project_id="my-project")
+        assert isinstance(cli._make_embedder(config), MockEmbeddingClient)
+
+    def test_explicit_vertex_requires_project_id(self) -> None:
+        config = self._config(embedding_provider="vertex")
+        with pytest.raises(ValueError, match="VERTEX_PROJECT_ID"):
+            cli._make_embedder(config)

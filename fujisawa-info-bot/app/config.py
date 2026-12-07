@@ -19,9 +19,9 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-LLMProvider = Literal["mock", "vertex_anthropic", "vertex_gemini"]
+LLMProvider = Literal["mock", "vertex_anthropic", "vertex_gemini", "gateway"]
 KBStoreMode = Literal["inmemory", "pgvector"]
-EmbeddingProvider = Literal["mock", "vertex"]
+EmbeddingProvider = Literal["mock", "vertex", "gateway"]
 
 
 class Settings(BaseSettings):
@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     # Vertex AI 経由の Gemini モデル名 (例: gemini-2.5-flash)
     gemini_model: str = Field(default="gemini-2.5-flash")
     llm_max_tokens: int = Field(default=1024)
+
+    # ── LLM gateway (PROPOSAL-0014) ───────────────────────────────────
+    # llm_provider=gateway / embedding_provider=gateway のとき、 Vertex AI を
+    # LiteLLM の別名経由で呼ぶ。 GCP の認証情報は gateway 側にだけ置き、 ここは
+    # バーチャルキーだけを持つ。 env: FUJISAWA_INFO_BOT_LLM_GATEWAY_URL / _KEY
+    llm_gateway_url: str = Field(default="")
+    llm_gateway_key: str = Field(default="")
+    # gateway の別名 (llm-gateway/litellm/config.yaml)
+    gateway_llm_model: str = Field(default="fujisawa-answer")
+    gateway_embedding_model: str = Field(default="fujisawa-embedding")
 
     # ── Knowledge Base (Phase 2) ──────────────────────────────────────
     kb_store_mode: KBStoreMode = Field(default="inmemory")

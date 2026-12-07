@@ -89,13 +89,15 @@ proposal 0004 の設計を読んでから本 README に戻ること。 概要の
 |---|---|---|
 | `LINE_CHANNEL_SECRET` | LINE 連携 | webhook 署名検証用 HMAC 鍵 |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE 連携 | Reply Message API の Bearer |
-| `LLM_PROVIDER` | optional (default `mock`) | `mock` / `vertex_anthropic` |
+| `LLM_PROVIDER` | optional (default `mock`) | `mock` / `vertex_anthropic` / `vertex_gemini` / `gateway` |
 | `GCP_PROJECT_ID` | `vertex_anthropic` 時必須 | Vertex AI を使う GCP project |
 | `VERTEX_REGION` | optional (default `us-east5`) | Vertex AI region |
 | `ANTHROPIC_MODEL` | optional | Vertex 形式モデル名 (例: `claude-haiku-4-5@20251001`) |
 | `KB_STORE_MODE` | optional (default `inmemory`) | `inmemory` / `pgvector` |
-| `EMBEDDING_PROVIDER` | optional (default `mock`) | `mock` / `vertex` |
+| `EMBEDDING_PROVIDER` | optional (default `mock`) | `mock` / `vertex` / `gateway` |
 | `EMBEDDING_DIM` | optional (default `768`) | Vertex の場合 768 固定 |
+| `LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY` | `gateway` 時必須 | LLM gateway (`llm-gateway/`、PROPOSAL-0014) の URL とバーチャルキー (`make fujisawa-key`)。Vertex AI の認証は gateway 側にだけ置く |
+| `GATEWAY_LLM_MODEL` / `GATEWAY_EMBEDDING_MODEL` | optional (default `fujisawa-answer` / `fujisawa-embedding`) | gateway の別名 |
 | `CLOUD_SQL_HOST` / `_USER` / `_PASSWORD` / `_DATABASE` | `pgvector` 時必須 | Cloud SQL fujisawa_kb_db への接続 |
 | `RAG_ENABLED` | optional (default `true`) | RAG 経路 ON/OFF |
 | `RAG_TOP_K` | optional (default `5`) | top-k 取得件数 |

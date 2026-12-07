@@ -6,6 +6,8 @@ env として渡される (Phase 4-2h の terraform で配線)。
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -35,6 +37,25 @@ class EtlConfig(BaseSettings):
     min_interval_sec: float = Field(default=3.0, ge=0.0)
 
     # ── Embedding ───────────────────────────────────────────────────
+    embedding_provider: Literal["auto", "mock", "vertex", "gateway"] = Field(
+        default="auto",
+        description=(
+            "'auto' は vertex_project_id の有無で vertex / mock を選ぶ (従来どおり)。"
+            "'gateway' は LLM gateway (LiteLLM) の別名を呼ぶ (GCP の認証情報は持たない)"
+        ),
+    )
+    llm_gateway_url: str = Field(
+        default="",
+        description="embedding_provider='gateway' のときの gateway の URL (例: http://litellm:4000)",
+    )
+    llm_gateway_key: str = Field(
+        default="",
+        description="embedding_provider='gateway' のときの LiteLLM バーチャルキー",
+    )
+    gateway_embedding_model: str = Field(
+        default="fujisawa-embedding",
+        description="gateway の埋め込みの別名 (vertex_ai/text-embedding-004 に向けてある)",
+    )
     vertex_project_id: str | None = Field(
         default=None,
         description="None の場合は MockEmbeddingClient を使う (smoke / dry-run 用)",
