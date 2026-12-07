@@ -34,7 +34,7 @@ class KnowledgeBackend:
 async def build_knowledge_backend(settings: Settings) -> KnowledgeBackend:
     """`settings.kb_store_mode` / `settings.embedding_provider` で組み立てる。
 
-    pgvector / vertex は本番のみ。 default の inmemory + mock は同期だが、
+    pgvector / vertex / gateway は本番のみ。 default の inmemory + mock は同期だが、
     本番経路に合わせて async 関数として統一する。
     """
     embedding = _build_embedding(settings)
@@ -79,6 +79,20 @@ def _build_embedding(settings: Settings) -> EmbeddingClient:
         return VertexEmbeddingClient(
             project_id=settings.gcp_project_id,
             region=settings.vertex_region,
+            dimension=settings.embedding_dim,
+        )
+    if settings.embedding_provider == "gateway":
+        from fujisawa_platform.knowledge_base import GatewayEmbeddingClient
+
+        if not settings.llm_gateway_url or not settings.llm_gateway_key:
+            raise RuntimeError(
+                "FUJISAWA_INFO_BOT_LLM_GATEWAY_URL / FUJISAWA_INFO_BOT_LLM_GATEWAY_KEY "
+                "are required for embedding_provider=gateway"
+            )
+        return GatewayEmbeddingClient(
+            base_url=settings.llm_gateway_url,
+            api_key=settings.llm_gateway_key,
+            model=settings.gateway_embedding_model,
             dimension=settings.embedding_dim,
         )
     raise ValueError(f"unknown embedding_provider: {settings.embedding_provider}")
