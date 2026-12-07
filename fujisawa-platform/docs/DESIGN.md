@@ -669,7 +669,7 @@ async def run_<job_name>(*, ..., archive: PdfArchive | None = None, ...):
 |---|---|
 | DB | `FUJISAWA_ETL_DB_HOST` / `_PORT` (5432) / `_USER` / `_PASSWORD` / `_NAME` (`fujisawa_kb_db`) / `_POOL_MIN` / `_POOL_MAX` |
 | HTTP | `FUJISAWA_ETL_USER_AGENT` (連絡先 URL 必須) / `_MIN_INTERVAL_SEC` (3.0) |
-| Embedding | `FUJISAWA_ETL_VERTEX_PROJECT_ID` (None なら Mock) / `_VERTEX_LOCATION` / `_EMBEDDING_MODEL` / `_EMBEDDING_DIM` |
+| Embedding | `FUJISAWA_ETL_EMBEDDING_PROVIDER` (`auto` / `mock` / `vertex` / `gateway`、既定 `auto`) / `_VERTEX_PROJECT_ID` (`auto` で None なら Mock) / `_VERTEX_LOCATION` / `_EMBEDDING_MODEL` / `_EMBEDDING_DIM` / gateway 用の `_LLM_GATEWAY_URL` / `_LLM_GATEWAY_KEY` / `_GATEWAY_EMBEDDING_MODEL` (既定 `fujisawa-embedding`) |
 | Job 個別 | `FUJISAWA_ETL_<JOB>_ENABLED` (例: `WEEKLY_CRAWL_ENABLED`) — Phase 0 で段階導入 |
 
 実装: [`fujisawa_platform/etl/config.py`](../fujisawa_platform/etl/config.py)
@@ -902,6 +902,7 @@ async def backfill():
 | Protocol | `dimension` プロパティ + `embed(text) -> list[float]` + `embed_batch(texts)` |
 | MockEmbeddingClient | SHA-256 ハッシュベースで決定的、L2 正規化済 (cosine = 内積) |
 | VertexEmbeddingClient | `text-embedding-004` (768 dim)、認証は Workload Identity、import は lazy |
+| GatewayEmbeddingClient | LLM gateway (LiteLLM、`llm-gateway/`) の `POST /v1/embeddings`。別名 `fujisawa-embedding` = `vertex_ai/text-embedding-004`。アプリはバーチャルキーだけを持つ。次元が違えば例外 |
 | 次元 | default 768 (Vertex `text-embedding-004` に合わせる) |
 
 実装: [`fujisawa_platform/knowledge_base/embedding.py`](../fujisawa_platform/knowledge_base/embedding.py)
