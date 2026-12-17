@@ -1,13 +1,22 @@
 """embedding client のテスト。
 
 Vertex 実装は実 API 呼出のため CI ではテストしない (本番疎通 smoke は別途)。
-本テストは Protocol 契約と MockEmbeddingClient の決定性を検証する。
+本テストは Protocol 契約と MockEmbeddingClient の決定性、
+GatewayEmbeddingClient の HTTP の組み立て (httpx.MockTransport) を検証する。
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+
+import httpx
+import pytest
+
 from fujisawa_platform.knowledge_base.embedding import (
     EmbeddingClient,
+    GatewayEmbeddingClient,
+    GatewayEmbeddingError,
     MockEmbeddingClient,
 )
 
@@ -78,3 +87,80 @@ class TestMockEmbedding:
         vecs = client.embed_batch(["a", "b", "c"])
         assert len(vecs) == 3
         assert all(len(v) == 768 for v in vecs)
+
+
+def _gateway(
+    handler: Callable[[httpx.Request], httpx.Response], *, dimension: int = 3
+) -> GatewayEmbeddingClient:
+    return GatewayEmbeddingClient(
+        base_url="http://litellm:4000/",
+        api_key="sk-virtual",
+        dimension=dimension,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def _data(*vectors: list[float]) -> dict[str, object]:
+    return {"object": "list", "data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}
+
+
+class TestGatewayEmbedding:
+    def test_satisfies_protocol(self) -> None:
+        client = _gateway(lambda r: httpx.Response(200, json=_data()))
+        assert isinstance(client, EmbeddingClient)
+        assert client.dimension == 3
+
+    def test_embed_posts_openai_embeddings_request(self) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json=_data([0.1, 0.2, 0.3]))
+
+        vec = _gateway(handler).embed("藤沢市")
+
+        assert vec == [0.1, 0.2, 0.3]
+        assert str(seen[0].url) == "http://litellm:4000/v1/embeddings"
+        assert seen[0].headers["Authorization"] == "Bearer sk-virtual"
+        # task_type などは付けない (既存の VertexEmbeddingClient と同じ呼び方)
+        assert json.loads(seen[0].content) == {"model": "fujisawa-embedding", "input": ["藤沢市"]}
+
+    def test_embed_batch_restores_input_order_by_index(self) -> None:
+        body = {
+            "data": [
+                {"index": 1, "embedding": [2.0, 2.0, 2.0]},
+                {"index": 0, "embedding": [1.0, 1.0, 1.0]},
+            ]
+        }
+        client = _gateway(lambda r: httpx.Response(200, json=body))
+        assert client.embed_batch(["a", "b"]) == [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]
+
+    def test_embed_batch_empty_does_not_call_gateway(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("should not be called")
+
+        assert _gateway(handler).embed_batch([]) == []
+
+    def test_dimension_mismatch_raises(self) -> None:
+        client = _gateway(lambda r: httpx.Response(200, json=_data([0.1, 0.2])))
+        with pytest.raises(GatewayEmbeddingError, match="expected 3, got 2"):
+            client.embed("x")
+
+    def test_count_mismatch_raises(self) -> None:
+        client = _gateway(lambda r: httpx.Response(200, json=_data()))
+        with pytest.raises(GatewayEmbeddingError, match="0 embeddings for 1 inputs"):
+            client.embed("x")
+
+    def test_http_error_raises_without_leaking_key(self) -> None:
+        client = _gateway(
+            lambda r: httpx.Response(500, json={"error": {"message": "vertex credentials"}})
+        )
+        with pytest.raises(GatewayEmbeddingError, match="500") as exc_info:
+            client.embed("x")
+        assert "sk-virtual" not in str(exc_info.value)
+
+    def test_constructor_requires_url_and_key(self) -> None:
+        with pytest.raises(ValueError, match="base_url"):
+            GatewayEmbeddingClient(base_url="", api_key="k")
+        with pytest.raises(ValueError, match="api_key"):
+            GatewayEmbeddingClient(base_url="http://x", api_key="")

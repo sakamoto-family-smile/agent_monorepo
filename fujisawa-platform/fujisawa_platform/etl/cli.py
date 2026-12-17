@@ -51,6 +51,7 @@ from fujisawa_platform.etl.weekly_crawl import run_weekly_crawl
 from fujisawa_platform.etl.yearly_navi import run_yearly_navi
 from fujisawa_platform.knowledge_base import (
     EmbeddingClient,
+    GatewayEmbeddingClient,
     MockEmbeddingClient,
     PgvectorStore,
     VertexEmbeddingClient,
@@ -298,7 +299,12 @@ def _make_archive(config: EtlConfig) -> PdfArchive:
 
 
 def _make_embedder(config: EtlConfig) -> EmbeddingClient:
-    """`vertex_project_id` 設定有無で Vertex / Mock を切り替える。
+    """`embedding_provider` で埋め込みクライアントを選ぶ。
+
+    - `gateway`: `GatewayEmbeddingClient` (LLM gateway の別名。GCP の認証情報は持たない)
+    - `mock`: `MockEmbeddingClient`
+    - `vertex`: `VertexEmbeddingClient` (vertex_project_id 必須)
+    - `auto` (既定): 以下の従来どおり `vertex_project_id` 設定有無で切り替える
 
     - 未設定: `MockEmbeddingClient` (SHA-256 hash ベースの偽 vector、 CI / dry-run 用)
     - 設定済: `VertexEmbeddingClient` (本番、 Vertex AI text-embedding-004 768 dim)
@@ -308,6 +314,29 @@ def _make_embedder(config: EtlConfig) -> EmbeddingClient:
     fujisawa-info-bot RAG が機能しない問題が発覚 (Phase 7 実機検証で発覚)。
     本変更後は backfill で全 pages を再 embed する必要あり (docs/SETUP.md §8)。
     """
+    provider = config.embedding_provider
+    if provider == "gateway":
+        if not config.llm_gateway_url or not config.llm_gateway_key:
+            raise ValueError(
+                "FUJISAWA_ETL_LLM_GATEWAY_URL / FUJISAWA_ETL_LLM_GATEWAY_KEY are required "
+                "for embedding_provider=gateway"
+            )
+        logger.info(
+            "Using GatewayEmbeddingClient: url=%s model=%s dim=%d",
+            config.llm_gateway_url,
+            config.gateway_embedding_model,
+            config.embedding_dim,
+        )
+        return GatewayEmbeddingClient(
+            base_url=config.llm_gateway_url,
+            api_key=config.llm_gateway_key,
+            model=config.gateway_embedding_model,
+            dimension=config.embedding_dim,
+        )
+    if provider == "mock":
+        return MockEmbeddingClient(dimension=config.embedding_dim)
+    if provider == "vertex" and not config.vertex_project_id:
+        raise ValueError("FUJISAWA_ETL_VERTEX_PROJECT_ID is required for embedding_provider=vertex")
     if not config.vertex_project_id:
         logger.warning("vertex_project_id not set; using MockEmbeddingClient")
         return MockEmbeddingClient(dimension=config.embedding_dim)

@@ -75,6 +75,7 @@ reply = await client.complete_messages(
 | `LLMClient` | Protocol | テストで差替え可能な抽象 |
 | `AnthropicLLMClient` | class | Anthropic API 直 |
 | `VertexAnthropicLLMClient` | class | GCP Vertex AI (ADC 認証) |
+| `GatewayLLMClient` | class | LLM gateway (LiteLLM、`llm-gateway/`) の OpenAI 互換 API。`base_url` とバーチャルキー、gateway の別名を渡す。GCP の認証情報は持たない |
 | `MockLLMClient` | class | オフライン・テスト用 |
 | `ChatMessage` | TypedDict | `{"role": "user" | "assistant", "content": str}` |
 | `OnCallCallback` | Callable | `(LlmCallEvent) -> None` |

@@ -5,7 +5,7 @@ LiteLLM Proxy と Langfuse をローカルの docker compose で動かす (GCP �
 
 | 部品 | 中身 | 公開先 |
 |---|---|---|
-| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` / `stock-eval-light` (評価の補助の軽いモデル) | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
+| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` / `stock-eval-light` (評価の補助の軽いモデル) / `stock-screen` / `roster-ocr` / `fujisawa-embedding` / `fujisawa-answer` (Vertex AI) | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
 | `litellm-db` | gateway 用の Postgres (バーチャルキー・予算・利用額) | compose 内のみ |
 | `llm-eval` | 評価サービス ([PROPOSAL-0018](../docs/PROPOSALS/0018-stock-report-eval-drift.md))。`eval/` | compose 内と `llm-gateway-agents` (外には出さない) |
 | Langfuse | 公式 compose (`langfuse/upstream-docker-compose.yml`, v4.76.0) + `langfuse/override.yml` | 画面 `127.0.0.1:3000` |
@@ -51,6 +51,47 @@ couple-roster-bot の写真の読み取り ([PROPOSAL-0021](../docs/PROPOSALS/00
 
 ```bash
 make roster-key ENV_FILE=../couple-roster-bot/config/local.env
+```
+
+## Vertex AI
+
+Vertex AI は gateway からだけ呼ぶ。アプリは GCP の認証情報を持たず、バーチャルキーで別名を呼ぶ。
+Vertex の認証は litellm コンテナにだけ置く、Vertex 専用のサービスアカウントの鍵 (`roles/aiplatform.user` だけ) を使う。
+
+| 別名 | 向き先 | 使う側 |
+|---|---|---|
+| `fujisawa-embedding` | `vertex_ai/text-embedding-004` (768 次元、task_type なし) | fujisawa-platform の ETL、fujisawa-info-bot の検索 |
+| `fujisawa-answer` | `vertex_ai/gemini-2.5-flash` | fujisawa-info-bot の回答 |
+
+- `fujisawa-embedding` は pgvector に入っているベクトルと同じモデル・同じ呼び方 (task_type を付けない) にしてある。替えると全件の埋め込み直しが要る
+- `fujisawa-answer` を Claude に替えるときは `litellm/config.yaml` の `model` だけを替える (`vertex_ai/claude-...` か、定額プランの `anthropic/...`)。アプリは別名のまま
+- 鍵は `config/vertex/vertex-sa.json` (git 管理外) に置き、litellm に読み取り専用で渡す。鍵が無くても gateway は起動し、`fujisawa-*` の呼び出しだけが失敗する
+
+鍵の用意 (一度だけ。`PROJECT` は fujisawa の GCP プロジェクト):
+
+```bash
+PROJECT=<プロジェクト ID>
+gcloud iam service-accounts create llm-gateway-vertex --project "$PROJECT" \
+  --display-name "llm-gateway (Vertex AI only)"
+gcloud projects add-iam-policy-binding "$PROJECT" \
+  --member "serviceAccount:llm-gateway-vertex@$PROJECT.iam.gserviceaccount.com" \
+  --role roles/aiplatform.user --condition None
+mkdir -p config/vertex && chmod 700 config/vertex
+gcloud iam service-accounts keys create config/vertex/vertex-sa.json \
+  --iam-account "llm-gateway-vertex@$PROJECT.iam.gserviceaccount.com"
+chmod 600 config/vertex/vertex-sa.json
+```
+
+組織のポリシー `iam.disableServiceAccountKeyCreation` が効いていると鍵を作れない。そのときはプロジェクトでだけ外す。
+
+`config/gateway.env` に `VERTEX_PROJECT` と `VERTEX_LOCATION` (既定 `asia-northeast1`) を書き、litellm を作り直す
+(`VERTEX_CREDENTIALS` は compose が鍵の場所に固定している)。
+
+```bash
+make up                                     # 設定と環境変数を読み直すため litellm が作り直される
+make fujisawa-key ENV_FILE=../fujisawa-info-bot/.env
+curl -sS http://127.0.0.1:4000/v1/embeddings -H "Authorization: Bearer <バーチャルキー>" \
+  -H 'content-type: application/json' -d '{"model":"fujisawa-embedding","input":["藤沢市"]}' | head -c 200
 ```
 
 ## エージェント側の設定 (Agent SDK / Claude Code)

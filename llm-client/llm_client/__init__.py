@@ -5,6 +5,7 @@
   - `AnthropicLLMClient` (Anthropic API 直)
   - `VertexAnthropicLLMClient` (GCP Vertex AI 経由 Anthropic Claude)
   - `VertexGeminiLLMClient` (GCP Vertex AI 経由 Google Gemini)
+  - `GatewayLLMClient` (LLM gateway (LiteLLM) の OpenAI 互換 API 経由。PROPOSAL-0014)
   - `MockLLMClient` (テスト・オフライン)
 
 prompt caching:
@@ -18,6 +19,7 @@ observability:
 
 from ._system_payload import system_payload
 from .anthropic_client import AnthropicLLMClient
+from .gateway_client import GatewayError, GatewayLLMClient
 from .mock import MockLLMClient
 from .protocol import LLMClient
 from .types import ChatMessage, LlmCallEvent, LLMUsage, OnCallCallback
@@ -27,6 +29,8 @@ from .vertex_gemini_client import VertexGeminiLLMClient
 __all__ = [
     "AnthropicLLMClient",
     "ChatMessage",
+    "GatewayError",
+    "GatewayLLMClient",
     "LLMClient",
     "LLMUsage",
     "LlmCallEvent",

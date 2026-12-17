@@ -20,8 +20,13 @@ services:
       LANGFUSE_HOST: http://langfuse-web:3000
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY}
+      # Vertex AI 専用のサービスアカウントの鍵 (README「Vertex AI」)。鍵がまだ無くても起動はでき、
+      # Vertex の別名 (fujisawa-*) を呼んだときだけ失敗する
+      VERTEX_CREDENTIALS: /run/secrets/vertex/vertex-sa.json
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
+      # ファイルではなくディレクトリを渡す (鍵が無いとき、ファイルの bind はディレクトリが作られて壊れる)
+      - ./config/vertex:/run/secrets/vertex:ro
     ports:
       - "127.0.0.1:4000:4000"
     # エージェントはこのネットワークから http://litellm:4000 で呼ぶ (Langfuse や DB は見せない)

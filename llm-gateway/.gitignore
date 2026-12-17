@@ -1,2 +1,4 @@
 config/*.env
 data/
+# Vertex AI のサービスアカウントの鍵 (litellm にだけ読み取り専用で渡す)
+config/vertex/

@@ -5,13 +5,17 @@ driving-license-bot/app/agent/embedding.py のパターン (Protocol + Mock + Ve
 `MockEmbeddingClient` で deterministic にする。
 
 Vertex AI `text-embedding-004` (768 dim) を本番 default とする。
+ローカル (Mac mini) では LLM gateway (LiteLLM、PROPOSAL-0014) 経由の
+`GatewayEmbeddingClient` で同じモデルを呼び、アプリは GCP の認証情報を持たない。
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
+
+import httpx
 
 
 @runtime_checkable
@@ -113,3 +117,89 @@ class VertexEmbeddingClient:
         # type: ignore[attr-defined]
         responses = model.get_embeddings(texts)  # type: ignore[attr-defined]
         return [list(r.values) for r in responses]
+
+
+class GatewayEmbeddingError(RuntimeError):
+    """gateway が 2xx 以外を返した、または応答の形が想定外。"""
+
+
+class GatewayEmbeddingClient:
+    """LLM gateway (LiteLLM Proxy) の OpenAI 互換 `POST /v1/embeddings` を呼ぶ。
+
+    model には gateway の別名 (既定 `fujisawa-embedding` = `vertex_ai/text-embedding-004`) を渡す。
+    Vertex AI の認証は gateway 側にだけ置き、ここではバーチャルキーだけを持つ。
+    pgvector の既存ベクトルと混ぜるため、次元が `dimension` と違えば例外にする。
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str = "fujisawa-embedding",
+        dimension: int = 768,
+        timeout: float = 30.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        if not base_url:
+            raise ValueError("base_url is required")
+        if not api_key:
+            raise ValueError("api_key is required")
+        self._url = base_url.rstrip("/") + "/v1/embeddings"
+        self._api_key = api_key
+        self._model = model
+        self._dimension = dimension
+        self._timeout = timeout
+        self._transport = transport  # テストで httpx.MockTransport を渡す
+
+    @property
+    def dimension(self) -> int:
+        return self._dimension
+
+    def embed(self, text: str) -> list[float]:
+        return self.embed_batch([text])[0]
+
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        data = self._post({"model": self._model, "input": texts})
+        return self._parse(data, expected=len(texts))
+
+    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+        with httpx.Client(timeout=self._timeout, transport=self._transport) as client:
+            r = client.post(
+                self._url,
+                json=body,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+        if r.status_code >= 400:
+            raise GatewayEmbeddingError(
+                f"LLM gateway returned {r.status_code}: {r.text[:500]}"
+            )
+        try:
+            data = r.json()
+        except ValueError as err:
+            raise GatewayEmbeddingError("LLM gateway returned non-JSON response") from err
+        if not isinstance(data, dict):
+            raise GatewayEmbeddingError("LLM gateway returned unexpected JSON")
+        return data
+
+    def _parse(self, data: dict[str, Any], *, expected: int) -> list[list[float]]:
+        items = data.get("data")
+        if not isinstance(items, list) or len(items) != expected:
+            raise GatewayEmbeddingError(
+                f"LLM gateway returned {len(items) if isinstance(items, list) else 0} "
+                f"embeddings for {expected} inputs"
+            )
+        # OpenAI 互換の応答は index を持つ。順序が入れ替わっていても入力順に戻す
+        ordered = sorted(items, key=lambda d: int(d.get("index", 0)))
+        out: list[list[float]] = []
+        for item in ordered:
+            vec = item.get("embedding")
+            if not isinstance(vec, list) or len(vec) != self._dimension:
+                got = len(vec) if isinstance(vec, list) else "none"
+                raise GatewayEmbeddingError(
+                    f"embedding dimension mismatch: expected {self._dimension}, got {got}"
+                )
+            out.append([float(x) for x in vec])
+        return out

@@ -1,7 +1,7 @@
 # LLM gateway (PROPOSAL-0014)。秘密は config/*.env (git 管理外) にだけ置く。
 COMPOSE = docker compose --env-file config/gateway.env --env-file config/langfuse.env
 
-.PHONY: up down ps logs health key panel-key screen-key roster-key eval-token eval-logs eval-summary
+.PHONY: up down ps logs health key panel-key screen-key roster-key fujisawa-key eval-token eval-logs eval-summary
 
 up:
 	$(COMPOSE) up -d
@@ -41,6 +41,15 @@ screen-key:
 roster-key:
 	@python3 scripts/issue_key.py couple-roster-bot --models roster-ocr \
 		--budget 5 --rpm 5 $(if $(ENV_FILE),--env-file $(ENV_FILE))
+
+# fujisawa-info-bot / fujisawa-platform 用のキー (Vertex AI の別名 fujisawa-* だけ)。30 日 20 USD、120 回/分
+# (ETL の埋め込みも同じキーで呼ぶ)。書き込む変数名は ENV_NAME で替える。例:
+#   make fujisawa-key ENV_FILE=../fujisawa-info-bot/.env
+#   make fujisawa-key ENV_FILE=<ETL の env> ENV_NAME=FUJISAWA_ETL_LLM_GATEWAY_KEY
+ENV_NAME ?= FUJISAWA_INFO_BOT_LLM_GATEWAY_KEY
+fujisawa-key:
+	@python3 scripts/issue_key.py fujisawa --models fujisawa-embedding,fujisawa-answer \
+		--budget 20 --rpm 120 --env-name $(ENV_NAME) $(if $(ENV_FILE),--env-file $(ENV_FILE))
 
 # llm-eval がエージェントの内部 API を読むためのトークンを作り、両方の env に書く (画面には出さない)。例:
 #   make eval-token ENV_FILE=../stock-analysis-agent/config/local.env
