@@ -203,3 +203,44 @@ def test_scripts_brace_vars_before_multibyte_text():
         if bare.search(line)
     ]
     assert offenders == []
+
+
+def test_restore_accepts_fresh_wal_backup(tmp_path):
+    # services.backup が作る backup は WAL モードで、横に -shm が無い。mode=ro だけでは開けず
+    # integrity_check で止まっていた
+    import sqlite3
+
+    data = tmp_path / "data"
+    (data / "backups").mkdir(parents=True)
+    live = sqlite3.connect(tmp_path / "live.db")
+    live.execute("PRAGMA journal_mode=WAL")
+    live.execute("CREATE TABLE reports (id INTEGER PRIMARY KEY)")
+    live.execute("INSERT INTO reports VALUES (7)")
+    live.commit()
+    backup = data / "backups" / "stock_analysis-20261220-094649.db"
+    with sqlite3.connect(backup) as out:
+        live.backup(out)
+    live.close()
+    (data / "stock_analysis.db").write_text("old", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_docker = bin_dir / "docker"  # backend は止まっている扱い
+    fake_docker.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_docker.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STOCK_LOCAL_DATA_DIR": str(data)}
+
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "local" / "restore.sh"), "backups/stock_analysis-20261220-094649.db"],
+        cwd=data,
+        env=env,
+        input="y\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    with sqlite3.connect(data / "stock_analysis.db") as restored:
+        assert restored.execute("SELECT id FROM reports").fetchall() == [(7,)]
+    assert len(list(data.glob("stock_analysis.db.before-restore-*"))) == 1
+    assert not list((data / "backups").glob("*-shm"))  # backup の横にファイルを作らない

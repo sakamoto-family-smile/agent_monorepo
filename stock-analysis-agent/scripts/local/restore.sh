@@ -27,7 +27,9 @@ fi
 [ -f "$src" ] || { echo "ファイルがありません: $src" >&2; exit 1; }
 
 if command -v sqlite3 >/dev/null; then
-  result="$(sqlite3 "file:$src?mode=ro" "PRAGMA integrity_check")"
+  # backup は WAL モードのまま書かれ、-shm が無いと mode=ro では開けない。書き込み中でない
+  # ファイルなので immutable=1 で読む (-wal / -shm を作らない)
+  result="$(sqlite3 "file:$src?mode=ro&immutable=1" "PRAGMA integrity_check")"
   [ "$result" = "ok" ] || { echo "backup が壊れています ($result): $src" >&2; exit 1; }
 fi
 
