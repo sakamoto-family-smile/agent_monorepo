@@ -160,6 +160,36 @@ def test_refuses_mismatched_alembic_revision(src, tmp_path):
         _copy(src, dst)
 
 
+def _upgrade_to(url: str, revision: str) -> None:
+    from alembic.config import Config
+
+    from alembic import command
+
+    cfg = Config(str(db_copy.PROJECT_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(db_copy.PROJECT_ROOT / "alembic"))
+    original = db_copy.config.settings.database_url
+    db_copy.config.settings.database_url = url
+    try:
+        command.upgrade(cfg, revision)
+    finally:
+        db_copy.config.settings.database_url = original
+
+
+def test_main_upgrade_src_upgrades_older_source(tmp_path, capsys):
+    # 止めた旧 active 側 (GCP) の DB が古い版のまま残っている場合
+    old_src = _sqlite(tmp_path, "old.db")
+    _upgrade_to(old_src, "0003_watchlist")
+    _run(_exec(old_src, text("INSERT INTO reports (id, ticker, report_data) VALUES (7, '7203.T', '{}')")))
+    dst = _sqlite(tmp_path, "dst.db")
+
+    assert db_copy.main(["--src", old_src, "--dst", dst, "--force"]) == 2
+    assert "--upgrade-src" in capsys.readouterr().err
+
+    assert db_copy.main(["--src", old_src, "--dst", dst, "--force", "--upgrade-src"]) == 0
+    assert "照合 OK" in capsys.readouterr().out
+    assert _run(_scalars(dst, select(Report.id))) == [7]
+
+
 def test_verify_detects_changed_row(src, tmp_path):
     dst = _sqlite(tmp_path, "dst.db")
     _copy(src, dst)

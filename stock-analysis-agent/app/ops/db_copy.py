@@ -12,6 +12,7 @@ URL は `--src` / `--dst` でも渡せるが、パスワードがシェル履歴
 
 手順:
 1. コピー先に alembic upgrade head を当て、コピー元と alembic のリビジョンが一致することを確認
+   (`--upgrade-src` ならコピー元にも当てる。止めた旧 active 側が古い版のまま残っているとき用)
 2. コピー先の対象テーブルが空であることを確認 (`--force` なら 1 トランザクション内で消してから入れる)
 3. テーブルごとに主キー順でバッチ INSERT (id はそのまま持ち込む)
 4. コピー先が Postgres なら連番 (sequence) を max(id) + 1 に合わせる
@@ -181,7 +182,7 @@ async def copy_all(
     if src_rev != dst_rev:
         raise CopyError(
             f"alembic のリビジョンが一致しません (src={src_rev}, dst={dst_rev})。"
-            "コピー元を alembic upgrade head してから再実行してください"
+            "コピー元を alembic upgrade head するか、--upgrade-src を付けて再実行してください"
         )
 
     async with src.connect() as src_conn, dst.begin() as dst_conn:
@@ -233,6 +234,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--src", default=os.getenv("SRC_DATABASE_URL", ""), help="コピー元 URL (既定: $SRC_DATABASE_URL)")
     p.add_argument("--dst", default=os.getenv("DST_DATABASE_URL", ""), help="コピー先 URL (既定: $DST_DATABASE_URL)")
     p.add_argument("--force", action="store_true", help="コピー先の対象テーブルを消してから入れる")
+    p.add_argument(
+        "--upgrade-src",
+        action="store_true",
+        help="コピー元にも alembic upgrade head を当てる (止めた旧 active 側の版が古いとき)",
+    )
     p.add_argument("--include-cache", action="store_true", help="price_cache もコピーする")
     p.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     mode = p.add_mutually_exclusive_group()
@@ -281,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"dst: {redact_url(args.dst)}")
     try:
         if not (args.verify_only or args.fix_sequences_only):
+            if args.upgrade_src:
+                upgrade_schema(args.src)
             upgrade_schema(args.dst)
         return asyncio.run(_main_async(args))
     except CopyError as e:
