@@ -1,7 +1,7 @@
 # LLM gateway (PROPOSAL-0014)。秘密は config/*.env (git 管理外) にだけ置く。
 COMPOSE = docker compose --env-file config/gateway.env --env-file config/langfuse.env
 
-.PHONY: up down ps logs health key panel-key screen-key roster-key fujisawa-key eval-token eval-logs eval-summary
+.PHONY: up down ps logs health key panel-key screen-key roster-key fujisawa-key vertex-sa vertex-rotate vertex-status eval-token eval-logs eval-summary
 
 up:
 	$(COMPOSE) up -d
@@ -50,6 +50,25 @@ ENV_NAME ?= FUJISAWA_INFO_BOT_LLM_GATEWAY_KEY
 fujisawa-key:
 	@python3 scripts/issue_key.py fujisawa --models fujisawa-embedding,fujisawa-answer \
 		--budget 20 --rpm 120 --env-name $(ENV_NAME) $(if $(ENV_FILE),--env-file $(ENV_FILE))
+
+# Vertex AI 専用のサービスアカウント (README「Vertex AI」)。鍵の中身は画面に出さない。
+# vertex-sa: ロール・SA を作り、鍵が無ければ作って litellm を作り直す (初回)
+# vertex-rotate: 新しい鍵に替えて litellm を作り直し、古い鍵を消す (90 日ごと)
+VERTEX_SA = VERTEX_PROJECT="$$(grep '^VERTEX_PROJECT=' config/gateway.env | cut -d= -f2-)" scripts/vertex_sa.sh
+
+vertex-sa:
+	@$(VERTEX_SA) setup
+	@if [ ! -f config/vertex/vertex-sa.json ]; then $(VERTEX_SA) rotate && $(COMPOSE) up -d --force-recreate litellm; fi
+	@$(VERTEX_SA) status
+
+vertex-rotate:
+	@$(VERTEX_SA) rotate
+	$(COMPOSE) up -d --force-recreate litellm
+	@$(VERTEX_SA) prune
+	@$(VERTEX_SA) status
+
+vertex-status:
+	@$(VERTEX_SA) status
 
 # llm-eval がエージェントの内部 API を読むためのトークンを作り、両方の env に書く (画面には出さない)。例:
 #   make eval-token ENV_FILE=../stock-analysis-agent/config/local.env
