@@ -109,7 +109,7 @@ case "${1:-}" in
 PLIST
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
     launchctl bootstrap "$DOMAIN" "$PLIST"
-    echo "登録しました: $PLIST (コピー先: $dest、${WEEKDAY:+曜日 $WEEKDAY の }04:00、ログ: $LOG)"
+    echo "登録しました: ${PLIST} (コピー先: ${dest}、${WEEKDAY:+曜日 ${WEEKDAY} の }04:00、ログ: ${LOG})"
     ;;
   uninstall)
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true

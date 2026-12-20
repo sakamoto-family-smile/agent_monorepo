@@ -188,3 +188,18 @@ def test_offsite_backup_rejects_bad_weekday(tmp_path):
     assert proc.returncode == 2
     assert "OFFSITE_BACKUP_WEEKDAY" in proc.stderr
     assert not (tmp_path / "Library").exists()  # plist を書く前に止まる
+
+
+def test_scripts_brace_vars_before_multibyte_text():
+    # make から呼ぶとロケールが C になり、`$dest、` の「、」の先頭バイトまで変数名として読まれて
+    # set -u で落ちる。全角文字の直前の変数は ${dest} のように括る
+    import re
+
+    bare = re.compile(rb"\$[A-Za-z_][A-Za-z0-9_]*[\x80-\xff]")
+    offenders = [
+        f"{path.relative_to(ROOT)}:{i}"
+        for path in sorted((ROOT / "scripts").rglob("*.sh"))
+        for i, line in enumerate(path.read_bytes().splitlines(), start=1)
+        if bare.search(line)
+    ]
+    assert offenders == []
