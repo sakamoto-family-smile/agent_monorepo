@@ -80,10 +80,10 @@ class Settings(BaseSettings):
 
     # ── API docs ──────────────────────────────────────────────────────
     # env: FUJISAWA_INFO_BOT_ENABLE_API_DOCS
-    # FastAPI の /docs・/redoc・/openapi.json を公開するか。 既定 (false) では
-    # Cloud Run 外 (= ローカル開発 / CI) のときだけ公開する。 本番で一時的に
-    # 見たい場合のみ明示的に true にする。
-    enable_api_docs: bool = Field(default=False)
+    # FastAPI の /docs・/redoc・/openapi.json を公開するか。 未設定なら Cloud Run 外
+    # (= ローカル開発 / CI) のときだけ公開する。 本番で一時的に見たい場合は true、
+    # Cloud Run 外の本番 (Mac mini のローカル運用) では false を明示する。
+    enable_api_docs: bool | None = Field(default=None)
 
     @property
     def running_on_cloud_run(self) -> bool:
@@ -96,7 +96,9 @@ class Settings(BaseSettings):
 
     @property
     def api_docs_enabled(self) -> bool:
-        return self.enable_api_docs or not self.running_on_cloud_run
+        if self.enable_api_docs is not None:
+            return self.enable_api_docs
+        return not self.running_on_cloud_run
 
     @property
     def line_configured(self) -> bool:

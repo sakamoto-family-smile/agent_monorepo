@@ -61,6 +61,31 @@ ngrok http 8080
 `.env` が未設定 (LINE_* 空文字列) の状態だと `/webhook` は **503** を返す。
 これは「設定漏れを早期検知する」 ための意図的挙動。
 
+### 0.5 ローカル本番 (Mac mini 常駐)
+
+GCP (Cloud Run + Cloud SQL) の代わりに Mac mini で動かす構成。stock-analysis-agent (PROPOSAL-0013) と同じ作りで、
+`docker-compose.local.yml` に db (pgvector)・bot・etl (必要なときだけ)・tailscale (Funnel) をまとめている。
+
+- 公開するのは `/webhook` だけ (Tailscale Funnel、ノード名 `fujisawa-info`。stock とは別ノード)
+- LLM と埋め込みは llm-gateway の別名 (`fujisawa-answer` / `fujisawa-embedding`) 経由。アプリは GCP の認証情報を持たない
+- 知識ベースは named volume `fujisawa_pg`。`docker compose down -v` は DB を消すので使わない
+- DB のユーザーは GCP と同じく 2 つ: `fujisawa_etl_user` (所有者、ETL が書く) と `fujisawa_info_bot_user` (`pages` の SELECT だけ)
+
+```bash
+cd ../llm-gateway && make up && cd -           # gateway を先に起動 (bot と etl はそのネットワークに入る)
+make local-init-secrets                        # config/{db,local,etl}.env を作り、DB のパスワードを書く (値は出さない)
+# config/local.env に LINE の secret / token、config/etl.env に User-Agent を入れる。gateway のキーは:
+#   cd ../llm-gateway && make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/local.env
+#   cd ../llm-gateway && make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/etl.env ENV_NAME=FUJISAWA_ETL_LLM_GATEWAY_KEY
+cp config/tailscale.env.example config/tailscale.env  # TS_AUTHKEY を入れる (Funnel を使うときだけ)
+
+make local-up-private                          # db + bot (初回は db/local-init/ がユーザー・DB・スキーマを作る)
+make local-etl JOB=weekly_crawl                # 知識ベースを作る (初回は全件で数時間)
+make local-reindex                             # 初回のクロール後にベクトル索引を作り直す
+curl -s http://127.0.0.1:8002/health
+make local-up                                  # Funnel も起動 → https://fujisawa-info.<tailnet>.ts.net/webhook
+```
+
 ### 0.4 テスト
 
 ```bash
