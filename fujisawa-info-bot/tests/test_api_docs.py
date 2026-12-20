@@ -43,3 +43,12 @@ def test_docs_enabled_by_explicit_flag_on_cloud_run(monkeypatch: pytest.MonkeyPa
     client = _client()
     for path in DOC_PATHS:
         assert client.get(path).status_code == 200, path
+
+
+def test_docs_disabled_by_explicit_flag_outside_cloud_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Mac mini のローカル運用は K_SERVICE が無いので、false を明示して閉じる
+    monkeypatch.setenv("FUJISAWA_INFO_BOT_ENABLE_API_DOCS", "false")
+    client = _client()
+    for path in DOC_PATHS:
+        assert client.get(path).status_code == 404, path
+    assert client.get("/health").status_code == 200

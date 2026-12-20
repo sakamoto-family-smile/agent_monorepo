@@ -20,3 +20,7 @@ venv/
 *.tfstate
 *.tfstate.*
 terraform.tfvars
+
+# ローカル本番 (Mac mini) の秘密と永続データ
+config/*.env
+data/

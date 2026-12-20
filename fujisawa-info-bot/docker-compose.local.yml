@@ -1,0 +1,142 @@
+# fujisawa-info-bot のローカル本番 (Mac mini 常駐) 用 compose。stock-analysis-agent (PROPOSAL-0013) と同じ作り。
+# Docker Compose v2.24 以降が必要 (env_file の required)
+#
+#   make local-init-secrets  # 初回だけ。DB のパスワードを作って config/*.env に書く (画面には出さない)
+#   make local-up            # db + bot + Funnel (LINE から届く) で起動
+#   make local-up-private    # db + bot のみ (Funnel なし。手元からの動作確認用)
+#   make local-etl JOB=weekly_crawl  # 知識ベースの ETL を 1 回動かす (終わったらコンテナは消える)
+#   make local-down / local-logs / local-ps
+#
+# 事前準備: cp config/{local,etl,db,tailscale}.env.example config/*.env して埋める。
+# LLM gateway (../llm-gateway) を先に make up しておく (bot と etl はそのネットワークに入る)。
+#
+# - イメージは Cloud Run / Cloud Run Jobs と同じ Dockerfile (GCP に戻すときも同じものを使う)
+# - 知識ベースは pgvector の Postgres。データは named volume (fujisawa_pg) に置く。
+#   `docker compose down -v` は DB を消すので使わない
+# - 初回起動時に db/local-init/ がユーザー・DB・スキーマを作る (volume が空のときだけ動く)
+# - 秘密情報はそれを使うサービスにだけ渡す (db: db.env / bot: local.env / etl: etl.env / tailscale: tailscale.env)
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.0-pg16
+    env_file:
+      - path: config/db.env
+        required: true
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - fujisawa_pg:/var/lib/postgresql/data
+      - ./db/local-init:/docker-entrypoint-initdb.d:ro
+      - ../fujisawa-platform/fujisawa_platform/db/init_schema.sql:/fujisawa/init_schema.sql:ro
+      - ${FUJISAWA_LOCAL_DATA_DIR:-./data/local}/backups:/backups
+    healthcheck:
+      # 初期化中の一時サーバーは unix socket だけで待つので、TCP で確認して初期化の完了を待つ
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d fujisawa_kb_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    # 6,700 ページ程度 (数十 MB) の知識ベース。security-platform / stock と同居するため上限を置く
+    mem_limit: 1g
+    restart: unless-stopped
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  bot:
+    build:
+      context: ..
+      dockerfile: fujisawa-info-bot/Dockerfile
+    image: fujisawa-info-bot:local
+    env_file:
+      - path: config/local.env
+        required: true
+    environment:
+      PORT: "8080"
+      FUJISAWA_INFO_BOT_KB_STORE_MODE: pgvector
+      FUJISAWA_INFO_BOT_CLOUD_SQL_HOST: db
+      FUJISAWA_INFO_BOT_CLOUD_SQL_USER: fujisawa_info_bot_user
+      FUJISAWA_INFO_BOT_CLOUD_SQL_DATABASE: fujisawa_kb_db
+      FUJISAWA_INFO_BOT_LLM_PROVIDER: gateway
+      FUJISAWA_INFO_BOT_EMBEDDING_PROVIDER: gateway
+      FUJISAWA_INFO_BOT_LLM_GATEWAY_URL: http://litellm:4000
+      # K_SERVICE が無いと /docs が開くので明示して閉じる
+      FUJISAWA_INFO_BOT_ENABLE_API_DOCS: "false"
+    # 手元からの確認用に localhost にだけ出す (LAN には出さない)。外部公開は tailscale が担う
+    ports:
+      - "127.0.0.1:${FUJISAWA_LOCAL_PORT:-8002}:8080"
+    # LLM と埋め込みは llm-gateway の LiteLLM (http://litellm:4000) 経由で呼ぶ (PROPOSAL-0014)。
+    # このネットワークは llm-gateway 側の make up で作られるので、先に gateway を起動しておく
+    networks:
+      default:
+      llm-gateway:
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 1g
+    restart: unless-stopped
+    logging: *logging
+
+  # 知識ベースの ETL (fujisawa-platform)。常駐しない。make local-etl JOB=... (launchd から) で 1 回ずつ動かす
+  etl:
+    build:
+      context: ..
+      dockerfile: fujisawa-platform/Dockerfile
+    image: fujisawa-etl:local
+    profiles: ["etl"]
+    env_file:
+      - path: config/etl.env
+        required: true
+    environment:
+      FUJISAWA_ETL_DB_HOST: db
+      FUJISAWA_ETL_DB_USER: fujisawa_etl_user
+      FUJISAWA_ETL_DB_NAME: fujisawa_kb_db
+      FUJISAWA_ETL_EMBEDDING_PROVIDER: gateway
+      FUJISAWA_ETL_LLM_GATEWAY_URL: http://litellm:4000
+      FUJISAWA_ETL_PDF_ARCHIVE_BACKEND: local
+      FUJISAWA_ETL_PDF_ARCHIVE_LOCAL_ROOT: /var/fujisawa/pdf-archive
+    volumes:
+      - ${FUJISAWA_LOCAL_DATA_DIR:-./data/local}/pdf-archive:/var/fujisawa/pdf-archive
+    networks:
+      default:
+      llm-gateway:
+    depends_on:
+      db:
+        condition: service_healthy
+    # PDF の解析 (docling) は重い。Cloud Run Jobs と同じ 4GB
+    mem_limit: 4g
+    logging: *logging
+
+  # LINE Webhook のため、/webhook だけを Tailscale Funnel で公開する。stock とは別のノード
+  # (別ホスト名) にして、起動・停止・切替を独立させる。profile `public` を付けたときだけ起動する
+  tailscale:
+    image: tailscale/tailscale:v1.90.6
+    profiles: ["public"]
+    hostname: ${TS_HOSTNAME:-fujisawa-info}
+    env_file:
+      - path: config/tailscale.env
+        required: true
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:-fujisawa-info}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+      TS_AUTH_ONCE: "true"  # 認証は初回だけ。以降は state の鍵で接続する
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - ./config/tailscale-serve.json:/config/serve.json:ro
+    mem_limit: 128m
+    restart: unless-stopped
+    depends_on:
+      - bot
+
+networks:
+  llm-gateway:
+    name: llm-gateway-agents
+    external: true
+
+volumes:
+  fujisawa_pg:
+  tailscale_state:
