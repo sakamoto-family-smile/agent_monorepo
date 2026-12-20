@@ -71,6 +71,8 @@ def test_to_local_order(env_file, tmp_path):
     switch = _index(lines, "ops.line_webhook set https://stock-analysis.tail1234.ts.net/api/line/webhook")
     standby = _index(lines, "terraform apply -var standby=true")
 
+    # 止めた GCP 側の Cloud SQL が古い版のことがあるので、コピー元にも migration を当てる
+    assert "--upgrade-src" in lines[copy]
     assert gateway_up < funnel_check < stop_local < close_gcp < drain < pause < copy < edinet < start_local < switch < standby
 
 
@@ -110,3 +112,39 @@ def test_to_local_requires_public_base_url(tmp_path):
 
     assert proc.returncode != 0
     assert "PUBLIC_BASE_URL" in proc.stderr
+
+
+def _fake_gcloud(tmp_path: Path, *, has_cache: bool) -> tuple[dict[str, str], Path]:
+    """呼ばれた引数を log に書く gcloud。`storage ls` は has_cache に応じて成功・失敗する。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "gcloud.log"
+    ls_exit = 0 if has_cache else 1
+    (bin_dir / "gcloud").write_text(
+        f"""#!/bin/bash
+echo "$*" >> {log}
+if [ "$1 $2" = "storage ls" ]; then exit {ls_exit}; fi
+""",
+        encoding="utf-8",
+    )
+    (bin_dir / "gcloud").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STOCK_LOCAL_DATA_DIR": str(tmp_path / "data")}
+    return env, log
+
+
+@pytest.mark.parametrize("has_cache", [True, False])
+def test_edinet_sync_down_skips_missing_cache(tmp_path, has_cache):
+    env, log = _fake_gcloud(tmp_path, has_cache=has_cache)
+
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "migrate" / "edinet_sync.sh"), "down"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert ("storage rsync" in calls) is has_cache
+    assert "storage cp" in calls  # Edinetcode.csv は cache の有無にかかわらず取る

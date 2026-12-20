@@ -20,7 +20,12 @@ CSV_OBJECT="${EDINET_CODE_CSV_OBJECT:-Edinetcode.csv}"
 case "${1:-}" in
   down)
     mkdir -p "$DATA_DIR/edinet" "$DATA_DIR/edinet-code"
-    gcloud storage rsync --project "$PROJECT_ID" --recursive "gs://$BUCKET/edinet" "$DATA_DIR/edinet"
+    # cache が 1 件も無いと rsync が失敗するので、そのときは飛ばす (cache は再取得できる)
+    if gcloud storage ls --project "$PROJECT_ID" "gs://$BUCKET/edinet/" >/dev/null 2>&1; then
+      gcloud storage rsync --project "$PROJECT_ID" --recursive "gs://$BUCKET/edinet" "$DATA_DIR/edinet"
+    else
+      echo "gs://$BUCKET/edinet/ に書類の cache が無いので飛ばします"
+    fi
     gcloud storage cp --project "$PROJECT_ID" "gs://$BUCKET/$CSV_OBJECT" "$DATA_DIR/edinet-code/Edinetcode.csv"
     ;;
   up)

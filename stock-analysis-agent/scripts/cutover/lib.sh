@@ -105,9 +105,11 @@ start_cloudsql_proxy() {
   trap '"$PROJECT_DIR/scripts/migrate/cloudsql_proxy.sh" stop >/dev/null' EXIT
 }
 
+# コピー元 (止めた旧 active 側) の版が古いことがあるので、コピー元にも alembic upgrade head を当てる。
+# 足すだけの migration なので、旧 active 側のコードはそのまま動く (GCP 側は前回の deploy から版が進んでいないことが多い)
 copy_db() {
   local src="$1" dst="$2"
-  SRC_DATABASE_URL="$src" DST_DATABASE_URL="$dst" ops db_copy --force
+  SRC_DATABASE_URL="$src" DST_DATABASE_URL="$dst" ops db_copy --force --upgrade-src
 }
 
 gcloud_run() {
