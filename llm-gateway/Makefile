@@ -28,7 +28,7 @@ key:
 #   make panel-key ENV_FILE=../stock-analysis-agent/config/local.env
 panel-key:
 	@python3 scripts/issue_key.py stock-analysis-panel --models stock-analysis,stock-analysis-next,stock-eval-light \
-		--budget 50 --rpm 10 --env-name PANEL_LLM_GATEWAY_KEY $(if $(ENV_FILE),--env-file $(ENV_FILE))
+		--budget 100 --rpm 10 --env-name PANEL_LLM_GATEWAY_KEY $(if $(ENV_FILE),--env-file $(ENV_FILE))
 
 # 多段の絞り込みの段 2 (PROPOSAL-0020 PR4) のキー。週 120 件ほどの軽いモデルだけに使う。例:
 #   make screen-key ENV_FILE=../stock-analysis-agent/config/local.env
