@@ -73,3 +73,8 @@ output "standby" {
   description = "true ならローカルが active で、GCP は待機モード (webhook 非公開・Scheduler 停止)。"
   value       = var.standby
 }
+
+output "backup_bucket" {
+  description = "ローカルの SQLite backup の置き場 (OFFSITE_BACKUP_DIR=gs://<これ>)"
+  value       = google_storage_bucket.backup.name
+}

@@ -79,6 +79,7 @@ def test_to_local_order(env_file, tmp_path):
 def test_to_gcp_order(env_file, tmp_path):
     lines = _dry_run("to_gcp.sh", env_file, tmp_path)
 
+    wake_sql = _index(lines, "--activation-policy=ALWAYS")
     backup = _index(lines, "run_backup")
     stop_local = _index(lines, "stop backend")
     build = _index(lines, "builds submit")
@@ -91,7 +92,8 @@ def test_to_gcp_order(env_file, tmp_path):
     switch = _index(lines, "ops.line_webhook set https://stock-analysis-line.example.run.app/api/line/webhook")
     down = _index(lines, "--profile public down")
 
-    assert backup < stop_local < build < deploy < push < unstandby < resume < copy < edinet < switch < down
+    # 止めているかもしれない Cloud SQL は、ローカルを止める前に起こす
+    assert wake_sql < backup < stop_local < build < deploy < push < unstandby < resume < copy < edinet < switch < down
     # worker / webhook / EDINET Job の 3 つを同じイメージにする
     images = [line for line in lines if "--image" in line]
     assert len(images) == 3
@@ -148,3 +150,41 @@ def test_edinet_sync_down_skips_missing_cache(tmp_path, has_cache):
     calls = log.read_text(encoding="utf-8")
     assert ("storage rsync" in calls) is has_cache
     assert "storage cp" in calls  # Edinetcode.csv は cache の有無にかかわらず取る
+
+
+def test_offsite_backup_copies_to_gcs(tmp_path):
+    env, log = _fake_gcloud(tmp_path, has_cache=True)
+    backups = tmp_path / "data" / "backups"
+    backups.mkdir(parents=True)
+    for name in ("stock_analysis-20261220-030000.db", "stock_analysis-20261227-030000.db", "other.txt"):
+        (backups / name).write_text("x", encoding="utf-8")
+    env["OFFSITE_BACKUP_DIR"] = "gs://example-backup/"
+
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "local" / "offsite_backup_launchd.sh"), "run"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    cps = [line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("storage cp")]
+    assert len(cps) == 2  # backup ファイルだけ
+    assert all("--no-clobber" in line and line.endswith("gs://example-backup/") for line in cps)
+
+
+def test_offsite_backup_rejects_bad_weekday(tmp_path):
+    env = {**os.environ, "OFFSITE_BACKUP_DIR": "gs://example-backup", "OFFSITE_BACKUP_WEEKDAY": "7", "HOME": str(tmp_path)}
+
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "local" / "offsite_backup_launchd.sh"), "install"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 2
+    assert "OFFSITE_BACKUP_WEEKDAY" in proc.stderr
+    assert not (tmp_path / "Library").exists()  # plist を書く前に止まる

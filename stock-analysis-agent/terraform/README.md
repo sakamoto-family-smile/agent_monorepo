@@ -264,6 +264,10 @@ services update` 直叩きで OK。
 | Cloud Run（webhook / worker） | 残す（min=0 なので費用はほぼ 0） | 同じ |
 | Cloud SQL `stock_analysis_db` / GCS / Secret / Tasks | 残す | 同じ |
 
+Cloud SQL (`shared-pg`) は他のサービスと相乗りなので terraform では止めない。どのサービスも使っていなければ
+`gcloud sql instances patch shared-pg --activation-policy=NEVER` で止められる (ディスクと自動 backup は残る)。
+`make cutover-to-gcp` は最初に `ALWAYS` へ戻してから進む。
+
 ```bash
 terraform apply -var standby=true    # ローカルへ切り替えた後
 terraform apply -var standby=false   # GCP へ戻すとき (データのコピーと Webhook 切替の前)

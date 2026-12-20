@@ -258,3 +258,9 @@ variable "analytics_payloads_bucket" {
 # 前提: この SA (sa-stock-analysis-line) を analytics-platform terraform の
 # `publisher_service_account_emails` に追記して apply 済であること
 # (events topic への roles/pubsub.publisher 付与は analytics 側で行う)。
+
+variable "backup_retention_days" {
+  description = "ローカルの SQLite backup を GCS に残す日数 (PROPOSAL-0013 のオフサイト backup)"
+  type        = number
+  default     = 60
+}
