@@ -32,7 +32,7 @@ make key ALIAS=stock-analysis-agent ENV_FILE=../stock-analysis-agent/config/loca
 定額プランの間も、上限は LiteLLM が API 料金換算で数えるので、超えると呼び出しが断られる。
 
 固定パネル・再実行・外れの要因調べ (PROPOSAL-0018 §4.5) は、利用者の分析と予算を分けた別のキーで呼ぶ。
-`PANEL_LLM_GATEWAY_KEY` に書き込まれる (別名は `stock-analysis` / `stock-analysis-next` / `stock-eval-light`、30 日 50 USD、10 回/分)。
+`PANEL_LLM_GATEWAY_KEY` に書き込まれる (別名は `stock-analysis` / `stock-analysis-next` / `stock-eval-light`、30 日 100 USD、10 回/分)。
 
 ```bash
 make panel-key ENV_FILE=../stock-analysis-agent/config/local.env
