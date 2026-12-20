@@ -491,6 +491,8 @@ SQLite に書くのは backend の 1 プロセスだけにするため、日次�
 make local-backup                                 # 今すぐ backup
 make local-edinet-index ARGS="--from 2026-06-01"  # EDINET index の backfill
 OFFSITE_BACKUP_DIR=/Volumes/Backup/stock-analysis make local-offsite-install  # 外部ディスクへ毎日 04:00 にコピー
+OFFSITE_BACKUP_WEEKDAY=0 OFFSITE_BACKUP_DIR=... make local-offsite-install       # 週 1 回 (日曜 04:00) にする
+OFFSITE_BACKUP_WEEKDAY=0 OFFSITE_BACKUP_DIR=gs://stock-analysis-line-backup make local-offsite-install  # GCS (terraform/gcs_backup.tf) へ週 1 回
 make local-down && make local-restore && make local-up  # 最新の backup から戻す (BACKUP=... で指定)
 ```
 

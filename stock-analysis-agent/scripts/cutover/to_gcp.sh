@@ -4,7 +4,7 @@
 #   make cutover-to-gcp            # 本番
 #   DRY_RUN=1 make cutover-to-gcp  # 実行するコマンドを表示するだけ
 #
-# 順序: 最終 backup → ローカル停止 → 今のコードでイメージを build して Cloud Run に反映
+# 順序: Cloud SQL を起こす → 最終 backup → ローカル停止 → 今のコードでイメージを build して Cloud Run に反映
 #      → Secret の同期 → standby 解除 → SQLite → Cloud SQL へコピーと照合 (連番補正)
 #      → EDINET の同期 → Webhook 切替と疎通 → ローカルを止める
 set -euo pipefail
@@ -20,6 +20,8 @@ SHA="$(git -C "$REPO_DIR" rev-parse --short=7 HEAD)"
 IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/$SERVICE_NAME/$SERVICE_NAME:$SHA"
 remind_redelivery "有効"
 confirm "Webhook の再送を有効にしましたか?"
+# コピーの前に止まっていると困るので、ローカルを止める前に起こしておく (起動に数分かかる)
+ensure_cloudsql_running
 
 step 2 "ローカルの最終 backup を取り、backend を止める"
 run "${COMPOSE[@]}" exec backend python -c \

@@ -24,6 +24,7 @@ locals {
 
   # PROPOSAL-0011 P3-B: EDINET cache + Edinetcode.csv 用バケット
   edinet_bucket_name  = "${var.service_name}-edinet"
+  backup_bucket_name  = "${var.service_name}-backup"
   edinet_code_csv_uri = "gs://${var.service_name}-edinet/${var.edinet_code_csv_object}"
   # EDINET 有効化時のみ index batch Job / Scheduler を作る。
   deploy_edinet = local.deploy_worker && var.edinet_enabled

@@ -16,6 +16,7 @@ SERVICE_NAME="${SERVICE_NAME:-stock-analysis-line}"
 WORKER_NAME="${WORKER_NAME:-stock-analysis-worker}"
 EDINET_JOB_NAME="${EDINET_JOB_NAME:-stock-edinet-index}"
 TASKS_QUEUE="${TASKS_QUEUE:-stock-analysis}"
+CLOUDSQL_INSTANCE="${CLOUDSQL_INSTANCE:-shared-pg}"
 LOCAL_DB_URL="sqlite+aiosqlite:///$DATA_DIR/stock_analysis.db"
 QUEUE_DRAIN_TIMEOUT_SECONDS="${QUEUE_DRAIN_TIMEOUT_SECONDS:-900}"
 
@@ -94,6 +95,22 @@ ops() {
 }
 
 # Cloud SQL に繋ぎ、CLOUDSQL_DATABASE_URL を export する (URL は表示しない)
+# ローカルが active の間は shared-pg を止めている (activation policy NEVER) ことがあるので、使う前に起こす
+ensure_cloudsql_running() {
+  if is_dry_run; then
+    echo "+ gcloud sql instances patch $CLOUDSQL_INSTANCE --activation-policy=ALWAYS (止まっていれば)"
+    return 0
+  fi
+  local policy
+  policy="$(gcloud --project "$PROJECT_ID" sql instances describe "$CLOUDSQL_INSTANCE" --format='value(settings.activationPolicy)')"
+  if [ "$policy" = "ALWAYS" ]; then
+    echo "OK: Cloud SQL $CLOUDSQL_INSTANCE は起動しています"
+    return 0
+  fi
+  echo "Cloud SQL $CLOUDSQL_INSTANCE を起動します (activation policy: $policy → ALWAYS。数分かかります)"
+  gcloud_run sql instances patch "$CLOUDSQL_INSTANCE" --activation-policy=ALWAYS --quiet
+}
+
 start_cloudsql_proxy() {
   if is_dry_run; then
     echo "+ scripts/migrate/cloudsql_proxy.sh start / env"
