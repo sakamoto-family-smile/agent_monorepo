@@ -56,40 +56,42 @@ make roster-key ENV_FILE=../couple-roster-bot/config/local.env
 ## Vertex AI
 
 Vertex AI は gateway からだけ呼ぶ。アプリは GCP の認証情報を持たず、バーチャルキーで別名を呼ぶ。
-Vertex の認証は litellm コンテナにだけ置く、Vertex 専用のサービスアカウントの鍵 (`roles/aiplatform.user` だけ) を使う。
+Vertex の認証は litellm コンテナにだけ置く、Vertex 専用のサービスアカウント `sa-llm-gateway-vertex` の鍵を使う。
 
 | 別名 | 向き先 | 使う側 |
 |---|---|---|
 | `fujisawa-embedding` | `vertex_ai/text-embedding-004` (768 次元、task_type なし) | fujisawa-platform の ETL、fujisawa-info-bot の検索 |
-| `fujisawa-answer` | `vertex_ai/gemini-2.5-flash` | fujisawa-info-bot の回答 |
+| `fujisawa-answer` | `vertex_ai/gemini-3.5-flash` | fujisawa-info-bot の回答 |
 
 - `fujisawa-embedding` は pgvector に入っているベクトルと同じモデル・同じ呼び方 (task_type を付けない) にしてある。替えると全件の埋め込み直しが要る
-- `fujisawa-answer` を Claude に替えるときは `litellm/config.yaml` の `model` だけを替える (`vertex_ai/claude-...` か、定額プランの `anthropic/...`)。アプリは別名のまま
-- 鍵は `config/vertex/vertex-sa.json` (git 管理外) に置き、litellm に読み取り専用で渡す。鍵が無くても gateway は起動し、`fujisawa-*` の呼び出しだけが失敗する
+- `fujisawa-answer` を替えるときは `litellm/config.yaml` の `model` だけを替える (アプリは別名のまま)。
+  定額プランの `anthropic/...` には向けられない (トークンを送るのは Claude Code の CLI で、fujisawa-info-bot はバーチャルキーだけで呼ぶ)
+- 鍵は `config/vertex/vertex-sa.json` (git 管理外、600) に置き、litellm に読み取り専用で渡す。鍵が無くても gateway は起動し、`fujisawa-*` の呼び出しだけが失敗する
 
-鍵の用意 (一度だけ。`PROJECT` は fujisawa の GCP プロジェクト):
+### 権限を絞る
+
+鍵が漏れたときにできることを、Vertex のモデルを呼ぶことだけにする。
+
+- **カスタムロール** `llmGatewayVertexPredict` (`aiplatform.endpoints.predict` だけ)。`generateContent` も埋め込みの `predict` もこれで足りる。
+  `roles/aiplatform.user` はモデル・データセット・エンドポイントの作成や削除まで含むので使わない
+- **SA はこの用途専用**。ほかのサービス (Cloud Run の SA など) と共有しない。鍵を使った呼び出しは Cloud Audit Logs に SA 名で残る
+- **鍵の期限**: 個人のプロジェクトで組織が無く、`iam.serviceAccountKeyExpiryHours` を組織ポリシーで強制できない。
+  代わりに 90 日ごとに `make vertex-rotate` で入れ替える (`make vertex-status` は 90 日を超えた鍵があると失敗する)
+- **使いすぎ**: バーチャルキーの予算 (`make fujisawa-key`、30 日 20 USD) に加え、GCP の予算アラートを設定しておく
+- Workload Identity 連携 (WIF) は、GCP が信頼する ID の発行元 (AWS・Azure・OIDC の IdP など) が Mac mini に無いので使っていない。
+  X.509 証明書の WIF にしても秘密鍵を Mac mini に置くことは変わらない
+
+### 鍵の用意・入れ替え
+
+`config/gateway.env` に `VERTEX_PROJECT` と `VERTEX_LOCATION` (既定 `asia-northeast1`) を書いてから実行する
+(`VERTEX_CREDENTIALS` は compose が鍵の場所に固定している)。gcloud はプロジェクトのオーナーでログインしておく。
 
 ```bash
-PROJECT=<プロジェクト ID>
-gcloud iam service-accounts create llm-gateway-vertex --project "$PROJECT" \
-  --display-name "llm-gateway (Vertex AI only)"
-gcloud projects add-iam-policy-binding "$PROJECT" \
-  --member "serviceAccount:llm-gateway-vertex@$PROJECT.iam.gserviceaccount.com" \
-  --role roles/aiplatform.user --condition None
-mkdir -p config/vertex && chmod 700 config/vertex
-gcloud iam service-accounts keys create config/vertex/vertex-sa.json \
-  --iam-account "llm-gateway-vertex@$PROJECT.iam.gserviceaccount.com"
-chmod 600 config/vertex/vertex-sa.json
-```
-
-組織のポリシー `iam.disableServiceAccountKeyCreation` が効いていると鍵を作れない。そのときはプロジェクトでだけ外す。
-
-`config/gateway.env` に `VERTEX_PROJECT` と `VERTEX_LOCATION` (既定 `asia-northeast1`) を書き、litellm を作り直す
-(`VERTEX_CREDENTIALS` は compose が鍵の場所に固定している)。
-
-```bash
-make up                                     # 設定と環境変数を読み直すため litellm が作り直される
-make fujisawa-key ENV_FILE=../fujisawa-info-bot/.env
+make vertex-sa       # 初回: ロール・SA・付与を作り、鍵を置いて litellm を作り直す (何度実行してもよい)
+make vertex-rotate   # 90 日ごと: 新しい鍵 → litellm を作り直す → 古い鍵を消す
+make vertex-status   # 鍵の ID と作成日 (鍵の中身は出さない)
+make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/local.env
+make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/etl.env ENV_NAME=FUJISAWA_ETL_LLM_GATEWAY_KEY
 curl -sS http://127.0.0.1:4000/v1/embeddings -H "Authorization: Bearer <バーチャルキー>" \
   -H 'content-type: application/json' -d '{"model":"fujisawa-embedding","input":["藤沢市"]}' | head -c 200
 ```
