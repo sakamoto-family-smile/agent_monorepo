@@ -2,7 +2,7 @@
 
 flow:
 1. EmbeddingClient で query → vector
-2. KnowledgeStore.search_pages(query_vector, top_k, category) で top-k 取得
+2. KnowledgeStore.search_pages(query_vector, top_k) で top-k 取得
 3. ヒット 0 件 → 「公式 HP では該当ページが見つかりませんでした」固定文
 4. LLM に hits の content + URL を渡し、 出典 URL 付きで回答整形
 
@@ -46,7 +46,6 @@ async def answer_with_rag(
     store: KnowledgeStore,
     llm: LLMClient,
     top_k: int = 5,
-    category: str | None = None,
 ) -> tuple[str, list[SearchHit]]:
     """RAG 1 ターン実行。
 
@@ -57,20 +56,7 @@ async def answer_with_rag(
         return (_NO_HIT_TEXT, [])
 
     query_vec = embedding.embed(query)
-    hits = await store.search_pages(query_vec, top_k=top_k, category=category)
-
-    # category 指定で 0 hit のときは category=None で全体検索 fallback。
-    # weekly_crawl が category 列を自動付与しない現状 (全行 NULL) で、
-    # Intent agent の category 推定が空振りするとそのまま 0 hit になり
-    # 「該当ページ無し」 を返してしまうため、 category なし再検索で救う。
-    # weekly_crawl の category 自動付与 (follow-up backlog) 完了後は本 fallback
-    # を撤去するか re-rank ロジックに置換する。
-    if not hits and category is not None:
-        logger.info(
-            "answer_with_rag: 0 hits with category=%r, retrying without category",
-            category,
-        )
-        hits = await store.search_pages(query_vec, top_k=top_k, category=None)
+    hits = await store.search_pages(query_vec, top_k=top_k)
 
     if not hits:
         return (_NO_HIT_TEXT, [])

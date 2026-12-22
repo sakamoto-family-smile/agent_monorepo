@@ -1,10 +1,11 @@
 """Intent 分類 sub-agent。
 
-ユーザー発話 1 件 → `Intent` (rag / out_of_scope) + 検索 category。
-LLM 出力 (JSON 1 行) を期待し、 parse 失敗時は fallback で `rag` + category None
-にする (RAG 側の全体検索で何かしらヒットさせる救済策)。
+ユーザー発話 1 件 → `Intent` (rag / out_of_scope)。
+LLM 出力 (JSON 1 行) を期待し、 LLM の失敗や parse 失敗時は `rag` にする
+(市の質問を断るより、 検索して見つからないと返すほうがよい)。
 
-settings の `rag_enabled=False` 時は LLM を呼ばずに out_of_scope 固定。
+検索をカテゴリで絞ることはしない。 `pages.category` は URL から付けたもので、
+付いていないページや、 質問の分類と食い違うページが多く、 絞ると正解のページが落ちる。
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
 
 from llm_client import LLMClient
 
@@ -21,84 +21,36 @@ from app.skills import load_skill
 
 logger = logging.getLogger(__name__)
 
-_VALID_CATEGORIES = {
-    "disaster",
-    "parenting",
-    "garbage",
-    "procedure",
-    "tourism",
-    "cityhall",
-    "other",
-}
-_OUT_OF_SCOPE_CATEGORIES = {"other"}
-_MIN_CONFIDENCE = 0.5
 
-
-@dataclass(frozen=True)
-class IntentResult:
-    """classify_intent の返却値。"""
-
-    intent: Intent
-    category: str | None
-    confidence: float
-
-
-async def classify_intent(query: str, llm: LLMClient) -> IntentResult:
-    """発話を分類して Intent + category を決める。
-
-    LLM 呼出が失敗した / JSON parse できない場合は、 conservative に
-    `rag + category=None + confidence=0.0` を返す (RAG 側で全体検索される)。
-    """
+async def classify_intent(query: str, llm: LLMClient) -> Intent:
+    """発話が公式 HP を検索して答えるものかを決める。"""
     if not query.strip():
-        return IntentResult(intent="out_of_scope", category=None, confidence=1.0)
+        return "out_of_scope"
 
-    skill = load_skill("category_routing")
     try:
-        raw = await llm.complete(system=skill, user=query)
+        raw = await llm.complete(system=load_skill("scope_check"), user=query)
     except Exception:  # noqa: BLE001 — LLM ベンダ依存例外を握って fallback
         logger.exception("classify_intent: LLM call failed, falling back to rag")
-        return IntentResult(intent="rag", category=None, confidence=0.0)
+        return "rag"
 
-    parsed = _parse_intent_json(raw)
-    if parsed is None:
+    intent = _parse_intent(raw)
+    if intent is None:
         logger.warning("classify_intent: could not parse LLM output: %r", raw[:200])
-        return IntentResult(intent="rag", category=None, confidence=0.0)
-
-    category, confidence = parsed
-    if category not in _VALID_CATEGORIES:
-        return IntentResult(intent="rag", category=None, confidence=0.0)
-
-    if category in _OUT_OF_SCOPE_CATEGORIES and confidence >= _MIN_CONFIDENCE:
-        return IntentResult(intent="out_of_scope", category=None, confidence=confidence)
-
-    # confidence が低ければ category フィルタを使わず全体検索する
-    effective_category = category if confidence >= _MIN_CONFIDENCE else None
-    return IntentResult(
-        intent="rag",
-        category=effective_category,
-        confidence=confidence,
-    )
+        return "rag"
+    return intent
 
 
-def _parse_intent_json(raw: str) -> tuple[str, float] | None:
-    """LLM 出力から最初の JSON object 1 個を取り出して (category, confidence) を返す。"""
+def _parse_intent(raw: str) -> Intent | None:
+    """LLM 出力から最初の JSON object 1 個を取り出して intent を返す。"""
     # マーカー (```json ... ```) や前置きを含むケースを救済
     match = re.search(r"\{[^{}]*\}", raw, re.DOTALL)
     if not match:
         return None
     try:
-        obj = json.loads(match.group(0))
+        intent = json.loads(match.group(0)).get("intent")
     except json.JSONDecodeError:
         return None
-    if not isinstance(obj, dict):
-        return None
-    category = obj.get("category")
-    confidence = obj.get("confidence")
-    if not isinstance(category, str):
-        return None
-    if not isinstance(confidence, (int, float)):
-        return None
-    return category, float(confidence)
+    return intent if intent in ("rag", "out_of_scope") else None
 
 
-__all__ = ["IntentResult", "classify_intent"]
+__all__ = ["classify_intent"]

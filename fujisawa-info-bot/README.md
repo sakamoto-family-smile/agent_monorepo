@@ -168,7 +168,7 @@ fujisawa-info-bot/
 │   │       └── rag.py                   # answer_with_rag (検索 + LLM + 出典)
 │   ├── skills/
 │   │   ├── __init__.py                  # load_skill ヘルパ
-│   │   └── category_routing.md          # 7 カテゴリ分類 Skill prompt
+│   │   └── scope_check.md               # 検索対象かどうかを決める Skill prompt
 │   └── routes/
 │       └── line.py                      # POST /webhook → graph 実行
 └── tests/

@@ -16,6 +16,7 @@
 | 2026-05-19 | 0.1 | 初版 (Phase 0 雛形と同時に作成) |
 | 2026-05-20 | 0.2 | Phase 2 (LangGraph Supervisor + Intent + RAG Agent) 確定 |
 | 2026-05-21 | 0.3 | Phase 7 (terraform + Cloud Run + LINE Channel 連携) 確定 |
+| 2026-12-22 | 0.4 | 検索をカテゴリで絞るのをやめ、Intent は「検索するか / 範囲外か」だけを決める |
 
 ---
 
@@ -190,7 +191,7 @@ ngrok http 8080
   - 範囲: `classify → conditional → rag | out_of_scope → END` の 3 node 構成 (intent + rag + out_of_scope)
 - **Skill prompt は markdown を `load_skill()` で動的読込**
   - 理由: 人間が編集する prompt を python 文字列に埋めると編集体験が悪い。 `app/skills/*.md` を Skill としてキャッシュ付きで読込む
-  - `category_routing.md` が Phase 2 唯一の Skill。 Phase 4+ で `flex_message.md` / `feedback_response.md` 等を追加
+  - `scope_check.md` が Phase 2 唯一の Skill。 Phase 4+ で `flex_message.md` / `feedback_response.md` 等を追加
 - **MockLLM + InMemoryStore + MockEmbedding を CI default に**
   - 理由: 本番 vendor 呼出をテストに混ぜない (driving-license-bot / fujisawa-platform と同パターン)
   - 副作用: `settings.llm_provider=mock` + `kb_store_mode=inmemory` + `embedding_provider=mock` のとき env を 1 つも設定せず動く
@@ -209,11 +210,11 @@ app/
 │   ├── state.py              # InfoBotState TypedDict (total=False)
 │   ├── supervisor.py         # LangGraph build_graph + run_graph + GraphDependencies
 │   └── agents/
-│       ├── intent.py         # classify_intent → IntentResult
+│       ├── intent.py         # classify_intent → Intent
 │       └── rag.py            # answer_with_rag → (text, hits)
 ├── skills/
 │   ├── __init__.py           # load_skill(name) — lru_cache
-│   └── category_routing.md   # 7 カテゴリ分類 Skill
+│   └── scope_check.md        # 検索対象かどうかを決める Skill
 ```
 
 ### 4.2 `app/config.py` 追加項目
@@ -239,7 +240,6 @@ class InfoBotState(TypedDict, total=False):
     user_id: str
     query: str
     intent: Literal["rag", "out_of_scope"]
-    category: str | None
     rag_hits: list[SearchHit]
     final_text: str
 ```
@@ -252,25 +252,25 @@ Phase 4+ で追加。
 
 | 関数 | 入力 | 出力 |
 |---|---|---|
-| `classify_intent(query, llm)` | `str`, `LLMClient` | `IntentResult` (intent / category / confidence) |
+| `classify_intent(query, llm)` | `str`, `LLMClient` | `Intent` (`rag` / `out_of_scope`) |
 
 - 空 query → `out_of_scope` 固定 (LLM 呼出無し)
-- `_VALID_CATEGORIES` = `disaster, parenting, garbage, procedure, tourism, cityhall, other`
-- `other` カテゴリ + confidence ≥ 0.5 → `out_of_scope`
-- confidence < 0.5 → category None で全体検索 (RAG 救済)
+- 迷う発話は `rag` に倒す (市の質問を断るより、検索して見つからないと返すほうがよい)
+- 検索はカテゴリで絞らない。`pages.category` は URL から付けたもので、付いていないページも多く、
+  正解ページを決めた 20 問のうち 6 問で、絞ったせいで正解のページが候補から落ちた (2026-12-22)
 - LLM 出力に ```json ``` 等のラッパーが混入しても regex で最初の `{}` を取り出す
-- LLM 失敗 / JSON parse 失敗 → conservative に `rag + category=None + confidence=0.0`
+- LLM 失敗 / JSON parse 失敗 → `rag`
 
 ### 4.5 `app/graph/agents/rag.py`
 
 | 関数 | 入力 | 出力 |
 |---|---|---|
-| `answer_with_rag(query, embedding, store, llm, top_k, category)` | full kwargs | `(final_text, hits)` |
+| `answer_with_rag(query, embedding, store, llm, top_k)` | full kwargs | `(final_text, hits)` |
 
 flow:
 
 1. `embedding.embed(query)` → query_vec
-2. `store.search_pages(query_vec, top_k=, category=)` → top-k SearchHit
+2. `store.search_pages(query_vec, top_k=)` → top-k SearchHit
 3. ヒット 0 件 → `_NO_HIT_TEXT` (固定文 + コンタクトセンター案内) を返す
 4. LLM に system (`_SYSTEM_PROMPT`) + 抜粋 (最大 800 文字 × top_k 件) を渡す
 5. `_format_citations(hits)` で URL 重複除去 + 最大 3 件のフッタを付与
@@ -303,8 +303,8 @@ START → classify → conditional ──▶ rag → END
 
 | ファイル | 件数 | 内容 |
 |---|---|---|
-| `tests/graph/test_intent.py` | ~14 | classify_intent の全分岐 (empty / valid / low conf / other / invalid / LLM 例外) |
-| `tests/graph/test_rag.py` | 7 | empty / no hit / 1 hit / 重複 URL / cap 3 / LLM 失敗 / category filter |
+| `tests/graph/test_intent.py` | ~14 | classify_intent の全分岐 (empty / rag / out_of_scope / 読めない出力 / LLM 例外) |
+| `tests/graph/test_rag.py` | 7 | empty / no hit / 1 hit / 重複 URL / cap 3 / LLM 失敗 / カテゴリをまたぐ検索 |
 | `tests/graph/test_supervisor.py` | 4 | run_graph end-to-end (空 / no data / out_of_scope / 出典付き) |
 | `tests/graph/test_factories.py` | 4 | build_llm_client / build_knowledge_backend の分岐 |
 | `tests/routes/test_line.py` | 6 | webhook (503 / 401 / no hit / 出典付き / 非 text 無視 / 複数 event) |

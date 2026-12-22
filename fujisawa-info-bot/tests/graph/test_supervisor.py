@@ -27,23 +27,23 @@ def _build_deps(*, fixed_reply: str) -> GraphDependencies:
 
 class TestRunGraph:
     async def test_empty_query_takes_out_of_scope_path(self) -> None:
-        deps = _build_deps(fixed_reply='{"category":"other","confidence":0.9}')
+        deps = _build_deps(fixed_reply='{"intent":"out_of_scope"}')
         text = await run_graph(deps=deps, user_id="u1", query="")
         assert "範囲外" in text or "公式情報" in text
 
     async def test_rag_path_with_no_data(self) -> None:
-        """category 分類は garbage、 でも store が空なので RAG fallback。"""
-        deps = _build_deps(fixed_reply='{"category":"garbage","confidence":0.9}')
+        """検索対象、 でも store が空なので RAG fallback。"""
+        deps = _build_deps(fixed_reply='{"intent":"rag"}')
         text = await run_graph(deps=deps, user_id="u1", query="ゴミの日")
         assert "公式 HP から該当する情報が見つかりませんでした" in text
 
-    async def test_out_of_scope_path_with_other_category(self) -> None:
-        deps = _build_deps(fixed_reply='{"category":"other","confidence":0.9}')
+    async def test_out_of_scope_path(self) -> None:
+        deps = _build_deps(fixed_reply='{"intent":"out_of_scope"}')
         text = await run_graph(deps=deps, user_id="u1", query="こんにちは")
         assert "範囲外" in text
 
     async def test_full_rag_path_with_seeded_store(self) -> None:
-        deps = _build_deps(fixed_reply='{"category":"garbage","confidence":0.9}')
+        deps = _build_deps(fixed_reply='{"intent":"rag"}')
         page = PageDocument(
             page_id="p1",
             url="https://www.city.fujisawa.kanagawa.jp/test",
@@ -63,7 +63,7 @@ class TestRunGraph:
 
 class TestBuildGraph:
     def test_compiled_graph_has_expected_nodes(self) -> None:
-        deps = _build_deps(fixed_reply='{"category":"garbage","confidence":0.9}')
+        deps = _build_deps(fixed_reply='{"intent":"rag"}')
         compiled = build_graph(deps)
         # LangGraph compiled graph は `.nodes` を持つ
         node_keys = set(compiled.nodes.keys())
