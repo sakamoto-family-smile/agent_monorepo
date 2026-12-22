@@ -61,10 +61,10 @@ Vertex の認証は litellm コンテナにだけ置く、Vertex 専用のサー
 | 別名 | 向き先 | 使う側 |
 |---|---|---|
 | `fujisawa-embedding` | `vertex_ai/gemini-embedding-001` (768 次元、task_type なし) | fujisawa-platform の ETL、fujisawa-info-bot の検索 |
-| `fujisawa-answer` | `vertex_ai/gemini-3.5-flash` | fujisawa-info-bot の回答 |
+| `fujisawa-answer` | `vertex_ai/gemini-3.5-flash` (思考は最小) | fujisawa-info-bot の回答と、検索対象かどうかの判定 |
 
 - `fujisawa-embedding` は pgvector に入っているベクトルと同じモデル・同じ呼び方 (task_type を付けない) にしてある。替えると全件の埋め込み直しが要る
-- `fujisawa-answer` を替えるときは `litellm/config.yaml` の `model` だけを替える (アプリは別名のまま)。
+- `fujisawa-answer` を替えるときは `litellm/config.yaml` の `model` を替える (アプリは別名のまま)。`reasoning_effort` は Gemini 用なので、Claude にするなら外す。
   定額プランの `anthropic/...` には向けられない (トークンを送るのは Claude Code の CLI で、fujisawa-info-bot はバーチャルキーだけで呼ぶ)
 - 鍵は `config/vertex/vertex-sa.json` (git 管理外、600) に置き、litellm に読み取り専用で渡す。鍵が無くても gateway は起動し、`fujisawa-*` の呼び出しだけが失敗する
 
