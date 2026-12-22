@@ -71,7 +71,7 @@ variable "consumer_service_account_emails" {
 
 variable "vertex_location" {
   type        = string
-  description = "Vertex AI location (text-embedding-004 のリージョン)。"
+  description = "Vertex AI location (gemini-embedding-001 のリージョン)。"
   default     = "us-central1"
 }
 

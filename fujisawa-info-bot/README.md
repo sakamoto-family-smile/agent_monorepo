@@ -82,6 +82,8 @@ cp config/tailscale.env.example config/tailscale.env  # TS_AUTHKEY を入れる 
 make local-up-private                          # db + bot (初回は db/local-init/ がユーザー・DB・スキーマを作る)
 make local-etl JOB=weekly_crawl                # 知識ベースを作る (初回は全件で数時間)
 make local-reindex                             # 初回のクロール後にベクトル索引を作り直す
+# 埋め込みモデルを替えたときは、再クロールせずにベクトルだけ作り直す (約 20 分)
+#   make local-etl JOB=reembed_pages
 curl -s http://127.0.0.1:8002/health
 make local-up                                  # Funnel も起動 → https://fujisawa-info.<tailnet>.ts.net/webhook
 ```

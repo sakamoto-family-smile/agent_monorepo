@@ -24,11 +24,15 @@ model_list:
   # fujisawa-info-bot / fujisawa-platform の Vertex AI。認証は litellm コンテナにだけ置く Vertex 専用の
   # サービスアカウントの鍵 (モデルを呼ぶ aiplatform.endpoints.predict だけ。README「Vertex AI」)。
   # アプリは GCP の認証情報を持たない
-  # 知識ベースの埋め込み。pgvector に入っているベクトルと同じモデル・768 次元のまま変えない。
-  # 今の VertexEmbeddingClient は task_type を付けずに呼んでいるので、ここでも付けない
+  # 知識ベースの埋め込み。モデルを替えたら、保存済みのベクトルも作り直す
+  # (fujisawa-info-bot で make local-etl JOB=reembed_pages)。
+  # text-embedding-004 は英語用で、日本語だけの文がどれも同じベクトルになるので使わない。
+  # 既定は 3072 次元なので、テーブルに合わせて 768 に縮める。
+  # task_type は付けない: 全 6,620 ページ・20 問で比べて、文書側を RETRIEVAL_DOCUMENT にしても差が無かった
   - model_name: fujisawa-embedding
     litellm_params:
-      model: vertex_ai/text-embedding-004
+      model: vertex_ai/gemini-embedding-001
+      dimensions: 768
       vertex_project: os.environ/VERTEX_PROJECT
       vertex_location: os.environ/VERTEX_LOCATION
       vertex_credentials: os.environ/VERTEX_CREDENTIALS

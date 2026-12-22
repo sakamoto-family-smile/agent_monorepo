@@ -189,7 +189,7 @@ finally:
 | `fujisawa_platform.skills` | 共通 Skill File 5 種 + `get_skill()` loader | 1 | ✅ 実装済 |
 | `fujisawa_platform.db` | `init_schema.sql` + `get_init_schema_sql()` loader | 1 | ✅ 実装済 |
 | `fujisawa_platform.resolver.facility_resolver` | FacilityResolver (rapidfuzz + alias dict、表記ゆれ吸収) | 2 | ✅ 実装済 |
-| `fujisawa_platform.knowledge_base.embedding` | Embedding Protocol + Mock + Vertex (`text-embedding-004`、768 dim) | 2 | ✅ 実装済 |
+| `fujisawa_platform.knowledge_base.embedding` | Embedding Protocol + Mock + Vertex (`gemini-embedding-001`、768 dim) | 2 | ✅ 実装済 |
 | `fujisawa_platform.knowledge_base.store` | KnowledgeStore Protocol + InMemoryStore (Mock) + PageDocument | 2 | ✅ 実装済 |
 | `fujisawa_platform.pdf_pipeline.hash_diff` | SHA-256 差分検知 (ETL の重複処理回避) | 2 | ✅ 実装済 |
 | `fujisawa_platform.pdf_pipeline.freshness` | `build_freshness()` + `parse_pdf_date_from_filename()` | 2 | ✅ 実装済 |
@@ -279,6 +279,7 @@ proposal 0003 §4.5.4 の通り、Cloud Run Jobs として実装予定:
 | Job | 頻度 | 状態 |
 |---|---|---|
 | `weekly_crawl_etl` | 週次 | ⏳ Phase 4 |
+| `reembed_pages` | 手動 (埋め込みモデルを替えたとき) | ✅ 実装済 |
 | `monthly_vacancy_etl` | 月次 22 日 | ⏳ Phase 4 |
 | `monthly_stats_compute` | 月次 23 日 | ⏳ Phase 4 |
 | `half_yearly_facility_etl` | 半年次 | ⏳ Phase 4 |

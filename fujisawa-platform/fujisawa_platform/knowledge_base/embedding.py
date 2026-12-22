@@ -4,7 +4,8 @@ driving-license-bot/app/agent/embedding.py のパターン (Protocol + Mock + Ve
 を踏襲。本基盤の `pgvector_store` は Embedding を DI で受け取り、テストは
 `MockEmbeddingClient` で deterministic にする。
 
-Vertex AI `text-embedding-004` (768 dim) を本番 default とする。
+Vertex AI `gemini-embedding-001` (768 dim で出力) を本番 default とする。
+以前の `text-embedding-004` は英語用で、日本語だけの文がどれも同じベクトルになっていた。
 ローカル (Mac mini) では LLM gateway (LiteLLM、PROPOSAL-0014) 経由の
 `GatewayEmbeddingClient` で同じモデルを呼び、アプリは GCP の認証情報を持たない。
 """
@@ -73,7 +74,7 @@ class VertexEmbeddingClient:
     本クラスは optional dep `[vertex]` extra (`google-cloud-aiplatform`) が
     必要。利用側で `pip install fujisawa-platform[vertex]` する想定。
 
-    `text-embedding-004` は 768 dim を返す。
+    `gemini-embedding-001` は既定で 3072 dim を返すので、`dimension` を指定して縮める。
     """
 
     def __init__(
@@ -81,7 +82,7 @@ class VertexEmbeddingClient:
         *,
         project_id: str,
         region: str = "asia-northeast1",
-        model: str = "text-embedding-004",
+        model: str = "gemini-embedding-001",
         dimension: int = 768,
     ) -> None:
         self._project_id = project_id
@@ -115,7 +116,9 @@ class VertexEmbeddingClient:
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         model = self._ensure_model()
         # type: ignore[attr-defined]
-        responses = model.get_embeddings(texts)  # type: ignore[attr-defined]
+        responses = model.get_embeddings(  # type: ignore[attr-defined]
+            texts, output_dimensionality=self._dimension
+        )
         return [list(r.values) for r in responses]
 
 
@@ -126,7 +129,7 @@ class GatewayEmbeddingError(RuntimeError):
 class GatewayEmbeddingClient:
     """LLM gateway (LiteLLM Proxy) の OpenAI 互換 `POST /v1/embeddings` を呼ぶ。
 
-    model には gateway の別名 (既定 `fujisawa-embedding` = `vertex_ai/text-embedding-004`) を渡す。
+    model には gateway の別名 (既定 `fujisawa-embedding` = `vertex_ai/gemini-embedding-001`) を渡す。
     Vertex AI の認証は gateway 側にだけ置き、ここではバーチャルキーだけを持つ。
     pgvector の既存ベクトルと混ぜるため、次元が `dimension` と違えば例外にする。
     """

@@ -27,6 +27,12 @@ if TYPE_CHECKING:  # pragma: no cover — 型ヒント専用
     import asyncpg
 
 
+# ivfflat が検索で見る区切りの数。init_schema.sql の lists=100 と同じにして、近似せず全件と比べる。
+# 既定の 1 だと本来の上位 5 件の半分も拾えず、category で絞ると 5 件に届かないことも多い。
+# 約 7,000 ページなら全件でも 1 回 10ms かからない
+_IVFFLAT_PROBES = 100
+
+
 class PgvectorStore:
     """`KnowledgeStore` Protocol の本番実装。
 
@@ -130,6 +136,33 @@ class PgvectorStore:
             )
         return {row["url"]: _coerce_dt_optional(row["last_modified"]) for row in rows}
 
+    async def list_page_ids(self) -> list[str]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch("SELECT page_id FROM pages ORDER BY page_id")
+        return [row["page_id"] for row in rows]
+
+    async def get_contents(self, page_ids: list[str]) -> dict[str, str]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT page_id, content FROM pages WHERE page_id = ANY($1::text[])",
+                page_ids,
+            )
+        return {row["page_id"]: row["content"] for row in rows}
+
+    async def update_embeddings(self, embeddings: dict[str, list[float]]) -> None:
+        """既存ページの embedding だけを書き換える (モデルを替えたときの作り直し用)。"""
+        for vec in embeddings.values():
+            if len(vec) != self._dim:
+                raise ValueError(
+                    f"embedding dimension mismatch: expected {self._dim}, got {len(vec)}"
+                )
+        async with self._pool.acquire() as conn:
+            await _register_vector(conn)
+            for page_id, vec in embeddings.items():
+                await conn.execute(
+                    "UPDATE pages SET embedding = $2 WHERE page_id = $1", page_id, vec
+                )
+
     async def search_pages(
         self,
         query_embedding: list[float],
@@ -185,11 +218,13 @@ async def _register_vector(conn: asyncpg.Connection) -> None:
 def _row_to_page(row: Any) -> PageDocument:
     """asyncpg.Record / dict → PageDocument。
 
-    pgvector.asyncpg は numpy.ndarray を返すため `tolist()` で list 化する。
+    pgvector.asyncpg は 0.4 までは numpy.ndarray、0.5 からは pgvector.Vector を返すので、どちらも list にする。
     """
     embedding = row["embedding"]
     if hasattr(embedding, "tolist"):
         embedding = embedding.tolist()
+    elif hasattr(embedding, "to_list"):
+        embedding = embedding.to_list()
     return PageDocument(
         page_id=row["page_id"],
         url=row["url"],
@@ -242,6 +277,7 @@ async def build_pgvector_pool(
         database=database,
         min_size=min_size,
         max_size=max_size,
+        server_settings={"ivfflat.probes": str(_IVFFLAT_PROBES)},
     )
 
 

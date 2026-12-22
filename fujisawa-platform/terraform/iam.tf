@@ -33,7 +33,7 @@ resource "google_project_iam_member" "etl_cloudsql_client" {
 }
 
 # ─────────────────────────────────────────────────────────────────────
-# Vertex AI (text-embedding-004)
+# Vertex AI (gemini-embedding-001)
 # ─────────────────────────────────────────────────────────────────────
 
 resource "google_project_iam_member" "etl_aiplatform_user" {
