@@ -41,9 +41,12 @@ model_list:
   # 藤沢の回答。gemini-2.5-flash は Vertex で提供が終わったので (2026-12 に 404)、東京リージョンで使える後継にする。
   # Vertex の Claude のクォータが取れたら、model を vertex_ai/claude-... に替えるだけでよい (アプリ側は別名のまま)。
   # anthropic/ (定額プラン) には向けられない: トークンを送るのは Claude Code の CLI で、このボットはバーチャルキーだけで呼ぶ
+  # 抜粋から答えるだけなので思考は最小にする (20 問の比較で質はほぼ同じ、回答は 3.3 秒 → 1.2 秒)。
+  # Claude に替えるときは reasoning_effort を外す
   - model_name: fujisawa-answer
     litellm_params:
       model: vertex_ai/gemini-3.5-flash
+      reasoning_effort: minimal
       vertex_project: os.environ/VERTEX_PROJECT
       vertex_location: os.environ/VERTEX_LOCATION
       vertex_credentials: os.environ/VERTEX_CREDENTIALS
