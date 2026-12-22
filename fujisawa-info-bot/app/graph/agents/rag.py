@@ -23,6 +23,10 @@ from llm_client import LLMClient
 
 logger = logging.getLogger(__name__)
 
+# 1 ページから LLM に渡す文字数。 受付場所や必要なものは 800 文字より後ろにあることが多く、
+# 全ページの約 88% は 3,000 文字に全文が収まる。
+_EXCERPT_CHARS = 3000
+
 _SYSTEM_PROMPT = """\
 あなたは藤沢市の公式 HP に基づいて市民の質問に答える LINE Bot です。
 
@@ -77,8 +81,8 @@ def _build_user_prompt(query: str, hits: list[SearchHit]) -> str:
     for i, hit in enumerate(hits, start=1):
         title = hit.page.title or "(タイトル無し)"
         excerpt = hit.page.content.strip()
-        if len(excerpt) > 800:
-            excerpt = excerpt[:800] + "…"
+        if len(excerpt) > _EXCERPT_CHARS:
+            excerpt = excerpt[:_EXCERPT_CHARS] + "…"
         excerpts.append(f"[{i}] {title}\n{excerpt}")
 
     joined = "\n\n".join(excerpts)

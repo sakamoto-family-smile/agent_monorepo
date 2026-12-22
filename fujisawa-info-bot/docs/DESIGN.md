@@ -17,6 +17,7 @@
 | 2026-05-20 | 0.2 | Phase 2 (LangGraph Supervisor + Intent + RAG Agent) 確定 |
 | 2026-05-21 | 0.3 | Phase 7 (terraform + Cloud Run + LINE Channel 連携) 確定 |
 | 2026-12-22 | 0.4 | 検索をカテゴリで絞るのをやめ、Intent は「検索するか / 範囲外か」だけを決める |
+| 2026-12-22 | 0.5 | LLM に渡す抜粋を 1 ページ 800 → 3,000 文字、`LLM_MAX_TOKENS` を 1024 → 4096 に増やす |
 
 ---
 
@@ -225,7 +226,7 @@ app/
 | `GCP_PROJECT_ID` | str | vertex_anthropic / vertex embedding 時必須 |
 | `VERTEX_REGION` | str (default `us-east5`) | Claude が host されている region |
 | `ANTHROPIC_MODEL` | str (default `claude-haiku-4-5@20251001`) | Vertex 形式 |
-| `LLM_MAX_TOKENS` | int (default 1024) | max_tokens |
+| `LLM_MAX_TOKENS` | int (default 4096) | max_tokens (思考の分も含む) |
 | `KB_STORE_MODE` | `inmemory` \| `pgvector` (default `inmemory`) | 知識ベース実装 |
 | `EMBEDDING_PROVIDER` | `mock` \| `vertex` (default `mock`) | embedding 実装 |
 | `EMBEDDING_DIM` | int (default 768) | vertex の場合 768 固定 |
@@ -272,7 +273,7 @@ flow:
 1. `embedding.embed(query)` → query_vec
 2. `store.search_pages(query_vec, top_k=)` → top-k SearchHit
 3. ヒット 0 件 → `_NO_HIT_TEXT` (固定文 + コンタクトセンター案内) を返す
-4. LLM に system (`_SYSTEM_PROMPT`) + 抜粋 (最大 800 文字 × top_k 件) を渡す
+4. LLM に system (`_SYSTEM_PROMPT`) + 抜粋 (最大 3,000 文字 × top_k 件) を渡す
 5. `_format_citations(hits)` で URL 重複除去 + 最大 3 件のフッタを付与
 6. LLM 例外時は固定の fallback 本文 + 出典フッタのみ
 

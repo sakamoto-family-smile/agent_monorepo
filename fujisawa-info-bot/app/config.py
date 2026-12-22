@@ -50,7 +50,8 @@ class Settings(BaseSettings):
     anthropic_model: str = Field(default="claude-haiku-4-5@20251001")
     # Vertex AI 経由の Gemini モデル名 (例: gemini-2.5-flash)
     gemini_model: str = Field(default="gemini-2.5-flash")
-    llm_max_tokens: int = Field(default=1024)
+    # 思考するモデルでは思考の分も含む。 1024 だと回答が途中で切れることがある
+    llm_max_tokens: int = Field(default=4096)
 
     # ── LLM gateway (PROPOSAL-0014) ───────────────────────────────────
     # llm_provider=gateway / embedding_provider=gateway のとき、 Vertex AI を

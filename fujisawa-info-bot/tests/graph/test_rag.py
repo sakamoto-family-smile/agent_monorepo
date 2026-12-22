@@ -198,3 +198,32 @@ class TestAnswerWithRAG:
             top_k=5,
         )
         assert {h.page.page_id for h in hits} == {"p1", "p2"}
+
+    async def test_prompt_includes_text_after_page_head(
+        self, embedding: MockEmbeddingClient, store: InMemoryStore
+    ) -> None:
+        """受付場所などはページの後ろのほうにあるので、先頭だけで切らない。"""
+        prompts: list[str] = []
+
+        class _Recorder:
+            async def complete(self, *, system, user, cache_system=False) -> str:
+                prompts.append(user)
+                return _FIXED_REPLY
+
+        await store.upsert_page(
+            _page(
+                page_id="p1",
+                url="https://www.city.fujisawa.kanagawa.jp/x",
+                title="t",
+                content="あ" * 2900 + "受取場所は本庁" + "い" * 200 + "切り捨てる部分",
+                embedding_vec=embedding.embed("x"),
+            )
+        )
+        await answer_with_rag(
+            query="x",
+            embedding=embedding,
+            store=store,
+            llm=_Recorder(),  # type: ignore[arg-type]
+        )
+        assert "受取場所は本庁" in prompts[0]
+        assert "切り捨てる部分" not in prompts[0]
