@@ -76,7 +76,7 @@ cd ../llm-gateway && make up && cd -           # gateway を先に起動 (bot �
 make local-init-secrets                        # config/{db,local,etl}.env を作り、DB のパスワードを書く (値は出さない)
 # config/local.env に LINE の secret / token、config/etl.env に User-Agent を入れる。gateway のキーは:
 #   cd ../llm-gateway && make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/local.env
-#   cd ../llm-gateway && make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/etl.env ENV_NAME=FUJISAWA_ETL_LLM_GATEWAY_KEY
+#   cd ../llm-gateway && make fujisawa-etl-key ENV_FILE=../fujisawa-info-bot/config/etl.env
 cp config/tailscale.env.example config/tailscale.env  # TS_AUTHKEY を入れる (Funnel を使うときだけ)
 
 make local-up-private                          # db + bot (初回は db/local-init/ がユーザー・DB・スキーマを作る)
@@ -85,6 +85,17 @@ make local-reindex                             # 初回のクロール後にベ�
 curl -s http://127.0.0.1:8002/health
 make local-up                                  # Funnel も起動 → https://fujisawa-info.<tailnet>.ts.net/webhook
 ```
+
+知識ベースの更新は launchd で週 1 回 (Cloud Scheduler の代わり)。weekly_crawl → `local-reindex` の順に動かす。
+
+```bash
+cp config/ops.env.example config/ops.env       # HEALTHCHECK_PING_BASE (任意。成否を fujisawa-weekly_crawl に ping)
+make local-etl-install                         # 毎週日曜 03:00 (FUJISAWA_ETL_WEEKDAY / FUJISAWA_ETL_HOUR で変更)
+make local-etl-status                          # ログは data/local/logs/weekly-crawl.log
+```
+
+- 前の回が終わっていなければ動かない。スリープ中に過ぎた回は復帰したときに 1 回動く
+- GCP の Cloud Scheduler とは同時に動かさない (GCP 側は止めたまま。PROPOSAL-0013 と同じく待機)
 
 ### 0.4 テスト
 

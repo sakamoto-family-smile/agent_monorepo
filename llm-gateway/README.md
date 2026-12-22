@@ -91,7 +91,7 @@ make vertex-sa       # 初回: ロール・SA・付与を作り、鍵を置い�
 make vertex-rotate   # 90 日ごと: 新しい鍵 → litellm を作り直す → 古い鍵を消す
 make vertex-status   # 鍵の ID と作成日 (鍵の中身は出さない)
 make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/local.env
-make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/etl.env ENV_NAME=FUJISAWA_ETL_LLM_GATEWAY_KEY
+make fujisawa-etl-key ENV_FILE=../fujisawa-info-bot/config/etl.env   # 埋め込みだけ・予算を分けたキー
 curl -sS http://127.0.0.1:4000/v1/embeddings -H "Authorization: Bearer <バーチャルキー>" \
   -H 'content-type: application/json' -d '{"model":"fujisawa-embedding","input":["藤沢市"]}' | head -c 200
 ```
