@@ -45,6 +45,7 @@ from fujisawa_platform.etl.half_yearly_facility import run_half_yearly_facility
 from fujisawa_platform.etl.monthly_stats_compute import run_monthly_stats_compute
 from fujisawa_platform.etl.monthly_vacancy import run_monthly_vacancy
 from fujisawa_platform.etl.pdf_archive import build_archive_from_config
+from fujisawa_platform.etl.reembed_pages import run_reembed_pages
 from fujisawa_platform.etl.wayback_backfill import run_wayback_backfill
 from fujisawa_platform.etl.wayback_items import RUNTIME_ITEMS as _WAYBACK_ITEMS
 from fujisawa_platform.etl.weekly_crawl import run_weekly_crawl
@@ -72,6 +73,7 @@ _ENABLED_FLAG: dict[str, str] = {
     "monthly_vacancy": "monthly_vacancy_enabled",
     "yearly_navi": "yearly_navi_enabled",
     "monthly_stats_compute": "monthly_stats_compute_enabled",
+    "reembed_pages": "reembed_pages_enabled",
     "wayback_backfill": "wayback_backfill_enabled",
 }
 
@@ -142,7 +144,8 @@ async def main_async(argv: list[str]) -> int:
             args.job,
             json.dumps(result, ensure_ascii=False, default=str) if result else "(no result)",
         )
-        return 0
+        # run_etl_job は例外を握って status='failed' を返すので、終了コードで呼び出し側 (make / launchd) に伝える
+        return 1 if getattr(result, "status", None) == "failed" else 0
     finally:
         await pool.close()
 
@@ -167,6 +170,15 @@ async def _dispatch(
             fetcher_config=_fetcher_config(config),
             embedder=embedder,
             store=store,
+            runs_repo=runs_repo,
+            run_id=run_id,
+            dry_run=args.dry_run,
+        )
+
+    if job == "reembed_pages":
+        return await run_reembed_pages(
+            embedder=embedder,
+            store=PgvectorStore(pool=pool, embedding_dim=config.embedding_dim),
             runs_repo=runs_repo,
             run_id=run_id,
             dry_run=args.dry_run,
@@ -307,7 +319,7 @@ def _make_embedder(config: EtlConfig) -> EmbeddingClient:
     - `auto` (既定): 以下の従来どおり `vertex_project_id` 設定有無で切り替える
 
     - 未設定: `MockEmbeddingClient` (SHA-256 hash ベースの偽 vector、 CI / dry-run 用)
-    - 設定済: `VertexEmbeddingClient` (本番、 Vertex AI text-embedding-004 768 dim)
+    - 設定済: `VertexEmbeddingClient` (本番、 Vertex AI gemini-embedding-001 768 dim)
 
     2026-05-22 hotfix 以前は `vertex_project_id` 設定済でも Mock を返す TODO が
     残っていた。 結果として `weekly_crawl_etl` の embedding が全件 Mock で生成され、

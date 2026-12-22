@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from fujisawa_platform.knowledge_base.pgvector_store import PgvectorStore
+from fujisawa_platform.knowledge_base.pgvector_store import PgvectorStore, build_pgvector_pool
 from fujisawa_platform.knowledge_base.store import PageDocument
 
 # ─────────────────────────────────────────────────────────────────────
@@ -285,6 +285,42 @@ class TestGetPage:
         assert isinstance(page.embedding, list)
         assert page.embedding[:3] == [0.1, 0.2, 0.3]
 
+    @pytest.mark.asyncio
+    async def test_pgvector_vector_normalized_to_list(self) -> None:
+        """pgvector 0.5 以降は iterate できない pgvector.Vector を返す。"""
+
+        class _FakeVector:
+            def to_list(self) -> list[float]:
+                return [0.5] * 768
+
+        conn = _StubConnection(fetchrow_results=[_row(embedding=_FakeVector())])
+        store = PgvectorStore(pool=_StubPool(conn))  # type: ignore[arg-type]
+
+        page = await store.get_page("page-1")
+        assert page is not None
+        assert page.embedding == [0.5] * 768
+
+
+class TestUpdateEmbeddings:
+    @pytest.mark.asyncio
+    async def test_updates_only_embedding(self) -> None:
+        conn = _StubConnection()
+        store = PgvectorStore(pool=_StubPool(conn))  # type: ignore[arg-type]
+
+        await store.update_embeddings({"a": [0.1] * 768, "b": [0.2] * 768})
+
+        assert [args for _, args in conn.executed] == [("a", [0.1] * 768), ("b", [0.2] * 768)]
+        assert all("SET embedding = $2 WHERE page_id = $1" in sql for sql, _ in conn.executed)
+
+    @pytest.mark.asyncio
+    async def test_dimension_mismatch_rejected_before_db(self) -> None:
+        conn = _StubConnection()
+        store = PgvectorStore(pool=_StubPool(conn))  # type: ignore[arg-type]
+
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            await store.update_embeddings({"a": [0.1] * 3072})
+        assert conn.executed == []
+
 
 # ─────────────────────────────────────────────────────────────────────
 # delete_page
@@ -380,3 +416,19 @@ class TestSearchPages:
         hits = await store.search_pages([0.0] * 768)
 
         assert hits == []
+
+
+@pytest.mark.asyncio
+async def test_pool_searches_every_ivfflat_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """probes は接続時の設定で渡す (SET だと、プールに返すときの RESET ALL で消える)。"""
+    asyncpg = pytest.importorskip("asyncpg")
+    seen: dict[str, Any] = {}
+
+    async def _create_pool(**kwargs: Any) -> object:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(asyncpg, "create_pool", _create_pool)
+    await build_pgvector_pool(host="h", user="u", password="p", database="d")
+
+    assert seen["server_settings"] == {"ivfflat.probes": "100"}

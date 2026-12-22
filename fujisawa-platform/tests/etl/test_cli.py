@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from fujisawa_platform.etl import cli
+from fujisawa_platform.etl._runner import EtlRunResult
 
 
 class _RecordedCall:
@@ -61,6 +62,7 @@ def stub_resources(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "run_yearly_navi",
         "run_monthly_stats_compute",
         "run_wayback_backfill",
+        "run_reembed_pages",
     ):
         recorded = _RecordedCall()
         run_calls[name] = recorded
@@ -269,6 +271,27 @@ class TestSyncMain:
         assert stub_resources["run_calls"]["run_monthly_stats_compute"].call_count == 1
 
 
+    @pytest.mark.asyncio
+    async def test_reembed_pages_routes(
+        self, base_env: None, stub_resources: dict[str, Any]
+    ) -> None:
+        assert await cli.main_async(["reembed_pages"]) == 0
+        assert stub_resources["run_calls"]["run_reembed_pages"].call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_failed_job_returns_nonzero(
+        self,
+        base_env: None,
+        stub_resources: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def failed(**_kwargs: Any) -> EtlRunResult:
+            return EtlRunResult(status="failed", error_message="boom")
+
+        monkeypatch.setattr(cli, "run_weekly_crawl", failed)
+        assert await cli.main_async(["weekly_crawl"]) == 1
+
+
 class TestMakeEmbedder:
     """`_make_embedder` の Vertex / Mock 切替を検証。
 
@@ -315,7 +338,7 @@ class TestMakeEmbedder:
             sitemap_url="https://example.com/sitemap.xml",
             vertex_project_id="my-project",
             vertex_location="us-central1",
-            embedding_model="text-embedding-004",
+            embedding_model="gemini-embedding-001",
             embedding_dim=768,
         )
         embedder = cli._make_embedder(config)
@@ -323,7 +346,7 @@ class TestMakeEmbedder:
         assert captured["init"] == {
             "project_id": "my-project",
             "region": "us-central1",
-            "model": "text-embedding-004",
+            "model": "gemini-embedding-001",
             "dimension": 768,
         }
 

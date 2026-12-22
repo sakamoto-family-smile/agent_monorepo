@@ -1,6 +1,6 @@
 """knowledge_base: ベクトル検索基盤。
 
-Vertex AI text-embedding-004 (768 dim) + Cloud SQL Postgres + pgvector で
+Vertex AI gemini-embedding-001 (768 dim) + Cloud SQL Postgres + pgvector で
 HTML page / PDF chunk の類似検索を行う。
 
 driving-license-bot の pattern を踏襲し、Embedding は Protocol 抽象化。

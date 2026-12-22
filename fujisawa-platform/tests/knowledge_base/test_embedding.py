@@ -38,7 +38,7 @@ class TestProtocol:
 
 class TestMockEmbedding:
     def test_default_dimension_is_768(self) -> None:
-        """default は Vertex text-embedding-004 と揃えて 768 dim。"""
+        """default は Vertex gemini-embedding-001 と揃えて 768 dim。"""
         client = MockEmbeddingClient()
         assert client.dimension == 768
 

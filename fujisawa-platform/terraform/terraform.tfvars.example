@@ -23,7 +23,7 @@ artifact_registry_image_retention_count = 10
 # ]
 consumer_service_account_emails = []
 
-# Vertex AI region (text-embedding-004)
+# Vertex AI region (gemini-embedding-001)
 vertex_location = "us-central1"
 
 # ─────────────────────────────────────────────────────────────────────

@@ -60,7 +60,7 @@ Vertex の認証は litellm コンテナにだけ置く、Vertex 専用のサー
 
 | 別名 | 向き先 | 使う側 |
 |---|---|---|
-| `fujisawa-embedding` | `vertex_ai/text-embedding-004` (768 次元、task_type なし) | fujisawa-platform の ETL、fujisawa-info-bot の検索 |
+| `fujisawa-embedding` | `vertex_ai/gemini-embedding-001` (768 次元、task_type なし) | fujisawa-platform の ETL、fujisawa-info-bot の検索 |
 | `fujisawa-answer` | `vertex_ai/gemini-3.5-flash` | fujisawa-info-bot の回答 |
 
 - `fujisawa-embedding` は pgvector に入っているベクトルと同じモデル・同じ呼び方 (task_type を付けない) にしてある。替えると全件の埋め込み直しが要る

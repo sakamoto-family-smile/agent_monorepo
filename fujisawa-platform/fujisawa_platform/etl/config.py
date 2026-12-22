@@ -54,14 +54,14 @@ class EtlConfig(BaseSettings):
     )
     gateway_embedding_model: str = Field(
         default="fujisawa-embedding",
-        description="gateway の埋め込みの別名 (vertex_ai/text-embedding-004 に向けてある)",
+        description="gateway の埋め込みの別名 (vertex_ai/gemini-embedding-001 に向けてある)",
     )
     vertex_project_id: str | None = Field(
         default=None,
         description="None の場合は MockEmbeddingClient を使う (smoke / dry-run 用)",
     )
     vertex_location: str = Field(default="us-central1")
-    embedding_model: str = Field(default="text-embedding-004")
+    embedding_model: str = Field(default="gemini-embedding-001")
     embedding_dim: int = Field(default=768, ge=1)
 
     # ── Job-specific URLs ───────────────────────────────────────────
@@ -129,6 +129,7 @@ class EtlConfig(BaseSettings):
     half_yearly_facility_enabled: bool = Field(default=True)
     yearly_navi_enabled: bool = Field(default=True)
     biyearly_admission_enabled: bool = Field(default=True)
+    reembed_pages_enabled: bool = Field(default=True)  # 手動でだけ動かす
     wayback_backfill_enabled: bool = Field(default=False)  # 一度きり、明示 ON
 
     @field_validator("user_agent")

@@ -29,6 +29,7 @@
 | 2026-05-12 | 0.11.2 | Phase 4-2h step 2 実装 (terraform: Cloud SQL DB / Secret Manager / IAM / GCS bucket / Artifact Registry) |
 | 2026-05-12 | 0.12 | Phase 4-2h step 3 実装 (terraform: Cloud Run Jobs × 7 + Cloud Scheduler × 6、配備可能状態) |
 | 2026-05-21 | 0.13 | `weekly_crawl_etl` 差分 crawl 化 (HEAD で Last-Modified 比較 → 更新有り URL のみ GET)。 sitemap 規模が想定 1,100 URL → 実測 7,906 URL で task timeout 内に完走不能だったため。 polite_fetcher に `head()` 追加、 `_runner.py` に orphan running reclassify 追加、 task_timeout 5400→28800 秒。 proposal §4.5.4 更新。 |
+| 2026-12-22 | 0.14 | 埋め込みを `gemini-embedding-001` に変更 (`text-embedding-004` は日本語を区別できなかった)。`reembed_pages` を追加。検索は ivfflat の全区切りを見る |
 
 ---
 
@@ -774,7 +775,7 @@ async def weekly_crawl():
     )
     try:
         store = PgvectorStore(pool=pool, embedding_dim=768)
-        embedder = VertexEmbeddingClient(project_id=..., model="text-embedding-004")
+        embedder = VertexEmbeddingClient(project_id=..., model="gemini-embedding-001")
 
         async with PoliteFetcher(fetcher_config) as fetcher:
             # [1][2] sitemap.xml を fetch → parse
@@ -901,9 +902,9 @@ async def backfill():
 |---|---|
 | Protocol | `dimension` プロパティ + `embed(text) -> list[float]` + `embed_batch(texts)` |
 | MockEmbeddingClient | SHA-256 ハッシュベースで決定的、L2 正規化済 (cosine = 内積) |
-| VertexEmbeddingClient | `text-embedding-004` (768 dim)、認証は Workload Identity、import は lazy |
-| GatewayEmbeddingClient | LLM gateway (LiteLLM、`llm-gateway/`) の `POST /v1/embeddings`。別名 `fujisawa-embedding` = `vertex_ai/text-embedding-004`。アプリはバーチャルキーだけを持つ。次元が違えば例外 |
-| 次元 | default 768 (Vertex `text-embedding-004` に合わせる) |
+| VertexEmbeddingClient | `gemini-embedding-001` (768 dim)、認証は Workload Identity、import は lazy |
+| GatewayEmbeddingClient | LLM gateway (LiteLLM、`llm-gateway/`) の `POST /v1/embeddings`。別名 `fujisawa-embedding` = `vertex_ai/gemini-embedding-001`。アプリはバーチャルキーだけを持つ。次元が違えば例外 |
+| 次元 | default 768 (Vertex `gemini-embedding-001` に合わせる) |
 
 実装: [`fujisawa_platform/knowledge_base/embedding.py`](../fujisawa_platform/knowledge_base/embedding.py)
 テスト: 10 ケース PASS
