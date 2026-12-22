@@ -63,7 +63,7 @@ local-etl:
 # 近いページを取りこぼす。初回の weekly_crawl の後 (と、ページ数が大きく変わった後) に作り直す
 local-reindex:
 	$(LOCAL_COMPOSE) exec db psql -v ON_ERROR_STOP=1 -U fujisawa_etl_user -d fujisawa_kb_db \
-		-c "REINDEX INDEX pages_embedding_ivfflat" -c "REINDEX INDEX pdf_documents_embedding_ivfflat" -c "ANALYZE"
+		-c "REINDEX INDEX pages_embedding_ivfflat" -c "REINDEX INDEX pdf_documents_embedding_ivfflat" -c "ANALYZE pages, pdf_documents"
 
 # weekly_crawl → 索引の作り直しを launchd で週 1 回 (既定は日曜 03:00)。scripts/local/etl_launchd.sh
 local-etl-install:
