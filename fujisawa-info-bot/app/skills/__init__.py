@@ -17,7 +17,7 @@ def load_skill(name: str) -> str:
     """`<name>.md` の内容を文字列で返す (キャッシュ済)。
 
     Args:
-        name: 拡張子無しの skill 名 (例: "category_routing")
+        name: 拡張子無しの skill 名 (例: "scope_check")
     """
     path = _SKILLS_DIR / f"{name}.md"
     if not path.exists():

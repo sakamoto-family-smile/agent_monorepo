@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 _OUT_OF_SCOPE_TEXT = (
     "ご質問は藤沢市の公式情報の範囲外でした。\n"
-    "防災 / 子育て / ゴミ / 手続き / 観光 / 市政情報 についてお気軽にどうぞ。"
+    "防災 / 子育て / ゴミ / 手続き / 健康・福祉 / 観光 / 市政情報 についてお気軽にどうぞ。"
 )
 
 
@@ -45,22 +45,16 @@ def build_graph(deps: GraphDependencies):
 
     async def _classify_node(state: InfoBotState) -> InfoBotState:
         query = state.get("query", "")
-        result = await classify_intent(query, deps.llm)
-        return {
-            "intent": result.intent,
-            "category": result.category,
-        }
+        return {"intent": await classify_intent(query, deps.llm)}
 
     async def _rag_node(state: InfoBotState) -> InfoBotState:
         query = state.get("query", "")
-        category = state.get("category")
         text, hits = await answer_with_rag(
             query=query,
             embedding=deps.embedding,
             store=deps.store,
             llm=deps.llm,
             top_k=deps.top_k,
-            category=category,
         )
         return {
             "rag_hits": hits,

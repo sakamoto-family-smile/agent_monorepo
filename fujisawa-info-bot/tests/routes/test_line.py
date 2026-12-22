@@ -69,7 +69,7 @@ class _CapturingClient(LineBotClient):
 def _build_test_deps() -> GraphDependencies:
     """deterministic な graph 依存セットを返す。
 
-    MockLLM は category_routing にも RAG 整形にも同じ固定文を返すが、
+    MockLLM は scope_check にも RAG 整形にも同じ固定文を返すが、
     intent.py は JSON parse 失敗時 fallback で rag に分類するので
     `_FIXED_LLM_REPLY` (JSON ではない) を返してもテストは成立する。
     """

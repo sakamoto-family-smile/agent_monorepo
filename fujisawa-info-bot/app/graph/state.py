@@ -25,7 +25,6 @@ class InfoBotState(TypedDict, total=False):
         user_id: LINE userId (sha256 hash 推奨だが Phase 2 は生のまま)
         query: ユーザー発話 (text)
         intent: classify_intent ノードの判定結果
-        category: 検索カテゴリ (`disaster` / `parenting` 等)。 None なら全体検索
         rag_hits: KnowledgeStore からの検索結果 top_k
         final_text: LINE に返信する最終テキスト
     """
@@ -33,7 +32,6 @@ class InfoBotState(TypedDict, total=False):
     user_id: str
     query: str
     intent: Intent
-    category: str | None
     rag_hits: list[SearchHit]
     final_text: str
 

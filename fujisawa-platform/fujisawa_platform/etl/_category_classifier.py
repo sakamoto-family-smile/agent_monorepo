@@ -1,17 +1,17 @@
 """pages.category 自動付与のための URL pattern ベース分類器。
 
 `weekly_crawl_etl` が藤沢市 HP の各 URL を fetch する際に `classify_category()`
-で category を決定し、 `pages.category` カラムに保存する。 これを Intent agent
-(fujisawa-info-bot) の category フィルタが使う。
+で category を決定し、 `pages.category` カラムに保存する。 fujisawa-info-bot は
+検索の絞り込みに使わない (付いていないページが多く、 正解のページが落ちるため)。
 
-ラベル一覧 (fujisawa-info-bot/app/skills/category_routing.md と同期):
+ラベル一覧:
 - `disaster`  防災 / 安全 / 火災 / 危機管理
 - `parenting` 保育 / 子育て / 児童 / 教育
 - `garbage`   ごみ / リサイクル / 環境衛生
 - `procedure` 手続き / 住民票 / マイナンバー / 窓口
 - `tourism`   観光 / 公園 / レジャー / スポーツ
 - `cityhall`  市政 / 広報 / 記者会見 / 計画
-- `None`      上記いずれにも該当しない (Intent 側で `other` に対応)
+- `None`      上記いずれにも該当しない
 
 設計判断 (2026-05-22):
 - 藤沢市 URL は `/<top>/<sub>/<path>/index.html` 構造で、 top と sub に
@@ -74,7 +74,7 @@ def classify_category(url: str) -> str | None:
     """URL から category を推定する。
 
     優先度順に keyword substring を検索し、 最初にヒットした category を返す。
-    何にも該当しなければ `None` (Intent agent 側で "other" 扱い)。
+    何にも該当しなければ `None`。
 
     Examples:
         >>> classify_category("https://www.city.fujisawa.kanagawa.jp/kurashi/gomi/wakekata/index.html")
