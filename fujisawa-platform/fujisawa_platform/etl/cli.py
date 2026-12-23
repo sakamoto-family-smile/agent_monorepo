@@ -42,6 +42,7 @@ from fujisawa_platform.etl.biyearly_admission import run_biyearly_admission
 from fujisawa_platform.etl.config import EtlConfig
 from fujisawa_platform.etl.facility_resolver_builder import build_facility_resolver
 from fujisawa_platform.etl.half_yearly_facility import run_half_yearly_facility
+from fujisawa_platform.etl.library_pages import LIBRARY_PAGE_URLS
 from fujisawa_platform.etl.monthly_stats_compute import run_monthly_stats_compute
 from fujisawa_platform.etl.monthly_vacancy import run_monthly_vacancy
 from fujisawa_platform.etl.pdf_archive import build_archive_from_config
@@ -167,6 +168,7 @@ async def _dispatch(
         store = PgvectorStore(pool=pool, embedding_dim=config.embedding_dim)
         return await run_weekly_crawl(
             sitemap_url=config.sitemap_url,
+            extra_urls=LIBRARY_PAGE_URLS,
             fetcher_config=_fetcher_config(config),
             embedder=embedder,
             store=store,
