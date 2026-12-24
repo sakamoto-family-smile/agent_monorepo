@@ -75,6 +75,7 @@ class InMemoryStore:
             raise ValueError("embedding_dim must be >= 1")
         self._dim = embedding_dim
         self._pages: dict[str, PageDocument] = {}
+        self._missing_since: dict[str, datetime] = {}
 
     async def upsert_page(self, page: PageDocument) -> None:
         if len(page.embedding) != self._dim:
@@ -88,7 +89,20 @@ class InMemoryStore:
         return self._pages.get(page_id)
 
     async def delete_page(self, page_id: str) -> bool:
+        self._missing_since.pop(page_id, None)
         return self._pages.pop(page_id, None) is not None
+
+    async def list_urls(self) -> list[str]:
+        return sorted(str(page.url) for page in self._pages.values())
+
+    async def record_missing(self, page_id: str, now: datetime) -> datetime | None:
+        if page_id not in self._pages:
+            return None
+        return self._missing_since.setdefault(page_id, now)
+
+    async def clear_missing(self, page_ids: list[str]) -> None:
+        for page_id in page_ids:
+            self._missing_since.pop(page_id, None)
 
     async def search_pages(
         self,

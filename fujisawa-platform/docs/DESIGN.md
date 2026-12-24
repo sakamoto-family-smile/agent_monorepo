@@ -31,6 +31,7 @@
 | 2026-05-21 | 0.13 | `weekly_crawl_etl` 差分 crawl 化 (HEAD で Last-Modified 比較 → 更新有り URL のみ GET)。 sitemap 規模が想定 1,100 URL → 実測 7,906 URL で task timeout 内に完走不能だったため。 polite_fetcher に `head()` 追加、 `_runner.py` に orphan running reclassify 追加、 task_timeout 5400→28800 秒。 proposal §4.5.4 更新。 |
 | 2026-12-22 | 0.14 | 埋め込みを `gemini-embedding-001` に変更 (`text-embedding-004` は日本語を区別できなかった)。`reembed_pages` を追加。検索は ivfflat の全区切りを見る |
 | 2026-12-23 | 0.15 | `weekly_crawl_etl` で図書館サイトの固定ページ 27 件も取り込む (`etl/library_pages.py`) |
+| 2026-12-24 | 0.16 | `weekly_crawl_etl` で、2 週続けて 404 / 410 のページを `pages` から消す (`pages.missing_since` を追加) |
 
 ---
 
@@ -121,6 +122,7 @@
 ```
 1. fetcher.fetch(sitemap_url)              # GET (1 回、 1 KB)
 2. parse_sitemap → list[entry]
+   + extra_urls + store.list_urls()         # sitemap から外れたページも確かめる
 3. store.get_last_modified_map(urls)       # SELECT WHERE url = ANY($1) (1 クエリ)
 4. for each URL:
    ├─ DB に row 無い → GET 対象 (HEAD スキップ)
@@ -132,6 +134,8 @@
            ├─ HEAD 4xx/5xx → GET 対象 (fallback)
            └─ それ以外 → skip_unchanged
 5. GET 対象だけ fetcher.fetch(url) → extract_main_text → embed → upsert
+   └─ 404 / 410 で DB に row 有り → missing_since を記録 (6 日以上前から記録済みなら削除候補)
+6. 開けたページの missing_since を NULL に戻し、削除候補を消す (上限を超えたら消さない)
 ```
 
 ### 2.5.3 `CrawlOutcome` 新フィールド
@@ -628,7 +632,7 @@ async def run_<job_name>(*, ..., archive: PdfArchive | None = None, ...):
   - **source_hash skip**: `probe()` で計算した hash が前回 success と一致なら fn を呼ばずに `status='skipped_unchanged'`
 - **個別 URL の例外は continue**: `weekly_crawl_etl` は 1,100+ URL を順に叩くため、1 URL の 4xx/5xx で全体を fail させない。`failed_urls` カウンタで追跡し、Job 全体は `success` で完了する (個別失敗は別途監視で検知)。
 - **dry-run mode**: 各 Job は `dry_run=True` で **DB 書き込み無し / parse は行う** モードを持つ。Cloud Run Job デプロイ前の手動 smoke 用 (proposal 0003 §4.6 Manual / E2E)。
-- **`_StoreLike` Protocol で DI**: `crawl_and_index` は `upsert_page` だけを持つ Protocol を要求するので、`PgvectorStore` (本番) / `InMemoryStore` (smoke) / `_RecordingStore` (テスト) が等しく差し込める。
+- **`_StoreLike` Protocol で DI**: `crawl_and_index` は必要なメソッドだけの Protocol を要求するので、`PgvectorStore` (本番) / `InMemoryStore` (smoke) / `_RecordingStore` (テスト) が等しく差し込める。
 
 ### 10.1 `run_etl_job` ラッパー (`etl/_runner.py`)
 
@@ -686,6 +690,7 @@ async def run_<job_name>(*, ..., archive: PdfArchive | None = None, ...):
 | sitemap 外のページ | `extra_urls` で渡し、sitemap より先に処理する。今は図書館サイトの 27 件 (`etl/library_pages.py`)。取得に失敗したら warning を残す |
 | 304 handling | `NotModified` を受けたら `skipped_not_modified` カウント、upsert なし |
 | 個別 URL 失敗 | 例外 (httpx.HTTPError) は捕捉して continue、`failed_urls` カウント |
+| 消えたページ | 404 / 410 が 2 週続いたら `pages` から消す (`removed_pages`)。5xx や接続エラーは数えない。候補が全体の 5% (最低 20 件) を超えたら、サイト側の改修か障害とみなして 1 件も消さず warning を残す |
 | 空本文 | `extract_main_text` が空文字を返したら `skipped_empty` カウント、upsert なし |
 | dry-run | parse は行うが `store.upsert_page` を呼ばず、`rows_written` は parse 件数 |
 | source_hash | sitemap.xml 全体の SHA-256 を `EtlRunResult.source_hash` に詰める |
