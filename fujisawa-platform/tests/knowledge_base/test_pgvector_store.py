@@ -37,6 +37,7 @@ class _StubConnection:
         execute_results: Iterable[str] = (),
         fetch_results: Iterable[list[dict[str, Any]]] = (),
         fetchrow_results: Iterable[dict[str, Any] | None] = (),
+        fetchval_results: Iterable[Any] = (),
     ) -> None:
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
         self.fetched: list[tuple[str, tuple[Any, ...]]] = []
@@ -44,7 +45,13 @@ class _StubConnection:
         self._execute_results = iter(execute_results)
         self._fetch_results = iter(fetch_results)
         self._fetchrow_results = iter(fetchrow_results)
+        self._fetchval_results = iter(fetchval_results)
+        self.fetchvaled: list[tuple[str, tuple[Any, ...]]] = []
         self.register_vector_calls = 0
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self.fetchvaled.append((sql, args))
+        return next(self._fetchval_results, None)
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.executed.append((sql, args))
@@ -325,6 +332,32 @@ class TestUpdateEmbeddings:
 # ─────────────────────────────────────────────────────────────────────
 # delete_page
 # ─────────────────────────────────────────────────────────────────────
+
+
+class TestMissingPages:
+    @pytest.mark.asyncio
+    async def test_record_keeps_first_time(self) -> None:
+        first = datetime(2027, 1, 3, tzinfo=UTC)
+        conn = _StubConnection(fetchval_results=[first])
+        store = PgvectorStore(pool=_StubPool(conn))  # type: ignore[arg-type]
+        now = datetime(2027, 1, 10, tzinfo=UTC)
+
+        assert await store.record_missing("page-1", now) == first
+
+        sql, args = conn.fetchvaled[0]
+        assert "COALESCE(missing_since, $2)" in sql
+        assert args == ("page-1", now)
+
+    @pytest.mark.asyncio
+    async def test_clear_only_touches_recorded_rows(self) -> None:
+        conn = _StubConnection()
+        store = PgvectorStore(pool=_StubPool(conn))  # type: ignore[arg-type]
+
+        await store.clear_missing(["page-1"])
+
+        sql, args = conn.executed[0]
+        assert "missing_since IS NOT NULL" in sql
+        assert args == (["page-1"],)
 
 
 class TestDeletePage:

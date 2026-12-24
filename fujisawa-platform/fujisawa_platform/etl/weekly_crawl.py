@@ -6,6 +6,7 @@
   [1] sitemap.xml 取得 (PoliteFetcher.fetch, GET)
   [2] parse_sitemap → list[SitemapEntry] (~7,900 URL @ 2026-05)
       + sitemap に載らない固定ページ (`extra_urls`。 図書館サイト、 library_pages.py)
+      + DB にあるが sitemap から外れたページ (消えたかどうかを確かめるため)
   [3] DB から既存 URL の last_modified を一括取得 (`store.get_last_modified_map`)
   [4] 各 URL について以下を判定:
        - DB に無い URL: 「新規」 → GET 対象
@@ -17,6 +18,7 @@
   [6] HTML から `<main>` 本文抽出
   [7] Vertex (or Mock) で embedding
   [8] PgvectorStore.upsert_page で Cloud SQL に upsert
+  [9] 404 / 410 のページは `missing_since` に最初の日時を残し、 次の週も同じなら `pages` から消す
 
 書き込み先テーブル: `pages`
 利用先: LINE bot (proposal 0004) RAG。
@@ -35,7 +37,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
 import httpx
@@ -59,6 +61,16 @@ if TYPE_CHECKING:  # pragma: no cover
 
 logger = logging.getLogger(__name__)
 
+# ページが消えたとみなす応答。 5xx や接続エラーは一時的な障害なので含めない
+_GONE_STATUS = frozenset({404, 410})
+# 最初の 404 からこの日数が過ぎても 404 なら消す。 週 1 回の実行で 2 回目に消える長さで、
+# 同じ週に手動で動かし直しても消えない
+_GONE_GRACE = timedelta(days=6)
+# 1 回で消す上限 (知識ベースの件数に対する割合と、 小さいときの下限)。 超えたらサイトの改修や
+# 障害とみなし、 1 件も消さずに警告だけ残す
+_MAX_REMOVE_RATIO = 0.05
+_MIN_REMOVE_LIMIT = 20
+
 
 class _StoreLike(Protocol):
     """`PgvectorStore` / `InMemoryStore` のうち本 ETL が必要とする最小 API。"""
@@ -68,6 +80,14 @@ class _StoreLike(Protocol):
     async def get_last_modified_map(
         self, urls: list[str]
     ) -> dict[str, datetime | None]: ...
+
+    async def list_urls(self) -> list[str]: ...
+
+    async def record_missing(self, page_id: str, now: datetime) -> datetime | None: ...
+
+    async def clear_missing(self, page_ids: list[str]) -> None: ...
+
+    async def delete_page(self, page_id: str) -> bool: ...
 
 
 class CrawlOutcome(BaseModel):
@@ -83,6 +103,7 @@ class CrawlOutcome(BaseModel):
     skipped_not_modified: int = 0  # GET の 304 で skip した URL (新方式では稀)
     skipped_empty: int = 0
     failed_urls: int = 0
+    removed_pages: int = 0  # 消えたページとして知識ベースから外した数
     head_checks: int = 0  # HEAD を打った URL 数 (HEAD cost 計測用)
     sitemap_hash: str | None = None
 
@@ -103,7 +124,7 @@ async def crawl_and_index(
         sitemap_url: 起点 sitemap.xml の URL。
         fetcher: PoliteFetcher (consumer 側で `async with` 済のもの)。
         embedder: EmbeddingClient 実装 (本番は Vertex、 テストは Mock)。
-        store: `upsert_page` + `get_last_modified_map` を持つ object。
+        store: `_StoreLike` を満たす object。
         extra_urls: sitemap に載らないが取り込む URL。 sitemap の URL より先に処理する。
         now: 任意。 fetched_at の差し替え (テスト用)。
         dry_run: True の場合、 parse / HEAD は行うが store には書き込まない。
@@ -120,7 +141,11 @@ async def crawl_and_index(
     sitemap_hash = _sha256(sitemap_bytes)
     entries = parse_sitemap(sitemap_bytes)
     # 重複を除く (順序は保つ)
-    urls = list(dict.fromkeys([*extra_urls, *(str(entry.url) for entry in entries)]))
+    urls = list(
+        dict.fromkeys(
+            [*extra_urls, *(str(entry.url) for entry in entries), *await store.list_urls()]
+        )
+    )
 
     # DB から既知 URL の last_modified を一括取得
     db_last_modified = await store.get_last_modified_map(urls)
@@ -131,8 +156,11 @@ async def crawl_and_index(
     skipped_empty = 0
     failed = 0
     head_checks = 0
+    alive_ids: list[str] = []
+    gone_urls: list[str] = []
 
     for url_str in urls:
+        page_id = _sha256(url_str.encode("utf-8"))
         db_lm = db_last_modified.get(url_str)
         needs_get, head_used = await _decide_needs_get(
             url_str=url_str,
@@ -144,16 +172,23 @@ async def crawl_and_index(
             head_checks += 1
         if not needs_get:
             skipped_unchanged += 1
+            alive_ids.append(page_id)
             continue
 
         try:
             page_result = await fetcher.fetch(url_str)
-        except (httpx.HTTPStatusError, httpx.HTTPError):
+        except httpx.HTTPError as exc:
             failed += 1
             if url_str in extra_urls:
                 # 固定の URL は移動しても自動では追えないので、 気づけるように残す
                 logger.warning("extra page fetch failed: %s", url_str)
+            if url_str in db_last_modified and _is_gone(exc) and not dry_run:
+                now_ = _now()
+                missing_since = await store.record_missing(page_id, now_)
+                if missing_since is not None and now_ - missing_since >= _GONE_GRACE:
+                    gone_urls.append(url_str)
             continue
+        alive_ids.append(page_id)
 
         if isinstance(page_result, NotModified):
             # 差分 crawl では If-Modified-Since を送らないため通常は起きないが、
@@ -168,7 +203,7 @@ async def crawl_and_index(
             continue
 
         page = PageDocument(
-            page_id=_sha256(url_str.encode("utf-8")),
+            page_id=page_id,
             url=url_str,
             title=extract_title(page_result.text),
             content=text,
@@ -181,15 +216,41 @@ async def crawl_and_index(
             await store.upsert_page(page)
         rows += 1
 
+    removed = 0
+    if not dry_run:
+        await store.clear_missing(alive_ids)
+        removed = await _remove_gone_pages(gone_urls, store=store, known=len(db_last_modified))
+
     return CrawlOutcome(
         rows_written=rows,
         skipped_unchanged=skipped_unchanged,
         skipped_not_modified=skipped_304,
         skipped_empty=skipped_empty,
         failed_urls=failed,
+        removed_pages=removed,
         head_checks=head_checks,
         sitemap_hash=sitemap_hash,
     )
+
+
+def _is_gone(exc: httpx.HTTPError) -> bool:
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in _GONE_STATUS
+
+
+async def _remove_gone_pages(urls: list[str], *, store: _StoreLike, known: int) -> int:
+    """2 週続けて 404 だったページを消し、 消した数を返す。 多すぎるときは消さない。"""
+    limit = max(_MIN_REMOVE_LIMIT, int(known * _MAX_REMOVE_RATIO))
+    if len(urls) > limit:
+        logger.warning(
+            "too many gone pages, nothing removed: %d of %d (limit %d)", len(urls), known, limit
+        )
+        return 0
+    removed = 0
+    for url in urls:
+        if await store.delete_page(_sha256(url.encode("utf-8"))):
+            removed += 1
+            logger.info("removed gone page: %s", url)
+    return removed
 
 
 async def _decide_needs_get(

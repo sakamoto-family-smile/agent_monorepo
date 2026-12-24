@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS pages (
     schema_version TEXT NOT NULL DEFAULT 'v1'
 );
 
+-- 最初に 404 / 410 が返った日時 (開けるページは NULL)。次の週も同じなら weekly_crawl_etl が行を消す。
+-- 既存の DB にも足せるように ALTER にしている (このファイルは流し直してよい)
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS missing_since TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS pages_embedding_ivfflat
     ON pages USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
 CREATE INDEX IF NOT EXISTS pages_category_idx ON pages (category);

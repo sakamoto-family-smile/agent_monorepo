@@ -7,8 +7,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -46,6 +47,8 @@ class _RecordingStore:
         self.upserted: list[PageDocument] = []
         self._last_modified_map: dict[str, datetime | None] = last_modified_map or {}
         self.get_calls: list[list[str]] = []
+        self.missing_since: dict[str, datetime] = {}
+        self.deleted: list[str] = []
 
     async def upsert_page(self, page: PageDocument) -> None:
         self.upserted.append(page)
@@ -55,6 +58,20 @@ class _RecordingStore:
     ) -> dict[str, datetime | None]:
         self.get_calls.append(list(urls))
         return {u: self._last_modified_map[u] for u in urls if u in self._last_modified_map}
+
+    async def list_urls(self) -> list[str]:
+        return list(self._last_modified_map)
+
+    async def record_missing(self, page_id: str, now: datetime) -> datetime | None:
+        return self.missing_since.setdefault(page_id, now)
+
+    async def clear_missing(self, page_ids: list[str]) -> None:
+        for page_id in page_ids:
+            self.missing_since.pop(page_id, None)
+
+    async def delete_page(self, page_id: str) -> bool:
+        self.deleted.append(page_id)
+        return True
 
 
 @pytest.fixture
@@ -455,6 +472,132 @@ class TestCrawlAndIndexErrorHandling:
 # ─────────────────────────────────────────────────────────────────────
 # run_weekly_crawl (Cloud Run Job entrypoint)
 # ─────────────────────────────────────────────────────────────────────
+
+
+class TestCrawlAndIndexGonePages:
+    """市のサイトから消えたページを、 2 週続けて 404 なら知識ベースから外す。"""
+
+    _URL = "https://www.city.fujisawa.kanagawa.jp/gone"
+    _ID = hashlib.sha256(_URL.encode()).hexdigest()
+    _NOW = datetime(2027, 1, 10, 3, 0, tzinfo=UTC)
+    _LAST_MODIFIED = datetime(2026, 5, 1, tzinfo=UTC)
+
+    async def _crawl(
+        self,
+        config: PoliteFetcherConfig,
+        store: _RecordingStore,
+        *,
+        in_sitemap: bool = True,
+        dry_run: bool = False,
+    ) -> CrawlOutcome:
+        respx.get(_SITEMAP_URL).mock(
+            return_value=httpx.Response(
+                200, content=_sitemap_xml([self._URL] if in_sitemap else [])
+            )
+        )
+        async with PoliteFetcher(config) as fetcher:
+            return await crawl_and_index(
+                sitemap_url=_SITEMAP_URL,
+                fetcher=fetcher,
+                embedder=MockEmbeddingClient(),
+                store=store,
+                now=lambda: self._NOW,
+                dry_run=dry_run,
+            )
+
+    def _respond(self, status: int) -> None:
+        respx.head(self._URL).mock(return_value=httpx.Response(status))
+        respx.get(self._URL).mock(return_value=httpx.Response(status))
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_first_404_is_only_recorded(self, fetcher_config: PoliteFetcherConfig) -> None:
+        self._respond(404)
+        store = _RecordingStore(last_modified_map={self._URL: self._LAST_MODIFIED})
+        outcome = await self._crawl(fetcher_config, store)
+        assert store.missing_since == {self._ID: self._NOW}
+        assert store.deleted == []
+        assert outcome.removed_pages == 0
+
+    @pytest.mark.asyncio
+    @respx.mock
+    @pytest.mark.parametrize("status", [404, 410])
+    @pytest.mark.parametrize("in_sitemap", [True, False])
+    async def test_removed_when_still_gone_next_week(
+        self, fetcher_config: PoliteFetcherConfig, status: int, in_sitemap: bool
+    ) -> None:
+        self._respond(status)
+        store = _RecordingStore(last_modified_map={self._URL: self._LAST_MODIFIED})
+        store.missing_since[self._ID] = self._NOW - timedelta(days=7)
+        outcome = await self._crawl(fetcher_config, store, in_sitemap=in_sitemap)
+        assert store.deleted == [self._ID]
+        assert outcome.removed_pages == 1
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_rerun_in_same_week_does_not_remove(
+        self, fetcher_config: PoliteFetcherConfig
+    ) -> None:
+        self._respond(404)
+        store = _RecordingStore(last_modified_map={self._URL: self._LAST_MODIFIED})
+        store.missing_since[self._ID] = self._NOW - timedelta(days=1)
+        await self._crawl(fetcher_config, store)
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_server_error_is_not_treated_as_gone(
+        self, fetcher_config: PoliteFetcherConfig
+    ) -> None:
+        self._respond(503)
+        store = _RecordingStore(last_modified_map={self._URL: self._LAST_MODIFIED})
+        outcome = await self._crawl(fetcher_config, store)
+        assert outcome.failed_urls == 1
+        assert store.missing_since == {}
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_record_is_cleared_when_page_is_back(
+        self, fetcher_config: PoliteFetcherConfig
+    ) -> None:
+        respx.head(self._URL).mock(
+            return_value=httpx.Response(
+                200, headers={"Last-Modified": "Fri, 01 May 2026 00:00:00 GMT"}
+            )
+        )
+        store = _RecordingStore(last_modified_map={self._URL: self._LAST_MODIFIED})
+        store.missing_since[self._ID] = self._NOW - timedelta(days=7)
+        outcome = await self._crawl(fetcher_config, store)
+        assert outcome.skipped_unchanged == 1
+        assert store.missing_since == {}
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_dry_run_neither_records_nor_removes(
+        self, fetcher_config: PoliteFetcherConfig
+    ) -> None:
+        self._respond(404)
+        store = _RecordingStore(last_modified_map={self._URL: self._LAST_MODIFIED})
+        await self._crawl(fetcher_config, store, dry_run=True)
+        assert store.missing_since == {}
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_too_many_gone_pages_are_kept(
+        self, fetcher_config: PoliteFetcherConfig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        respx.route(url__startswith=self._URL).mock(return_value=httpx.Response(404))
+        urls = [f"{self._URL}{i}" for i in range(21)]
+        store = _RecordingStore(last_modified_map=dict.fromkeys(urls, self._LAST_MODIFIED))
+        for url in urls:
+            page_id = hashlib.sha256(url.encode()).hexdigest()
+            store.missing_since[page_id] = self._NOW - timedelta(days=7)
+        outcome = await self._crawl(fetcher_config, store, in_sitemap=False)
+        assert outcome.removed_pages == 0
+        assert store.deleted == []
+        assert "too many gone pages" in caplog.text
 
 
 class _FakeRunsRepo:

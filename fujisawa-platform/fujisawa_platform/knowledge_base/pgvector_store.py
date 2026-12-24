@@ -136,6 +136,36 @@ class PgvectorStore:
             )
         return {row["url"]: _coerce_dt_optional(row["last_modified"]) for row in rows}
 
+    async def list_urls(self) -> list[str]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch("SELECT url FROM pages ORDER BY url")
+        return [row["url"] for row in rows]
+
+    async def record_missing(self, page_id: str, now: datetime) -> datetime | None:
+        """ページが消えていたことを記録し、最初に消えていた日時を返す (行が無ければ None)。"""
+        async with self._pool.acquire() as conn:
+            value = await conn.fetchval(
+                """
+                UPDATE pages SET missing_since = COALESCE(missing_since, $2)
+                WHERE page_id = $1
+                RETURNING missing_since
+                """,
+                page_id,
+                now,
+            )
+        return _coerce_dt_optional(value)
+
+    async def clear_missing(self, page_ids: list[str]) -> None:
+        """また開けるようになったページの記録を消す。"""
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE pages SET missing_since = NULL
+                WHERE missing_since IS NOT NULL AND page_id = ANY($1::text[])
+                """,
+                page_ids,
+            )
+
     async def list_page_ids(self) -> list[str]:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch("SELECT page_id FROM pages ORDER BY page_id")
