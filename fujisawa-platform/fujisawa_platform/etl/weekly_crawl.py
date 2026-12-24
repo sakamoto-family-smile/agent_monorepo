@@ -5,6 +5,7 @@
 差分 crawl フロー (2026-05-21 改訂):
   [1] sitemap.xml 取得 (PoliteFetcher.fetch, GET)
   [2] parse_sitemap → list[SitemapEntry] (~7,900 URL @ 2026-05)
+      + sitemap に載らない固定ページ (`extra_urls`。 図書館サイト、 library_pages.py)
   [3] DB から既存 URL の last_modified を一括取得 (`store.get_last_modified_map`)
   [4] 各 URL について以下を判定:
        - DB に無い URL: 「新規」 → GET 対象
@@ -33,7 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
@@ -92,6 +93,7 @@ async def crawl_and_index(
     fetcher: PoliteFetcher,
     embedder: EmbeddingClient,
     store: _StoreLike,
+    extra_urls: Sequence[str] = (),
     now: Callable[[], datetime] | None = None,
     dry_run: bool = False,
 ) -> CrawlOutcome:
@@ -102,6 +104,7 @@ async def crawl_and_index(
         fetcher: PoliteFetcher (consumer 側で `async with` 済のもの)。
         embedder: EmbeddingClient 実装 (本番は Vertex、 テストは Mock)。
         store: `upsert_page` + `get_last_modified_map` を持つ object。
+        extra_urls: sitemap に載らないが取り込む URL。 sitemap の URL より先に処理する。
         now: 任意。 fetched_at の差し替え (テスト用)。
         dry_run: True の場合、 parse / HEAD は行うが store には書き込まない。
 
@@ -116,10 +119,11 @@ async def crawl_and_index(
     sitemap_bytes = sitemap_result.text.encode("utf-8")
     sitemap_hash = _sha256(sitemap_bytes)
     entries = parse_sitemap(sitemap_bytes)
-    sitemap_urls = [str(entry.url) for entry in entries]
+    # 重複を除く (順序は保つ)
+    urls = list(dict.fromkeys([*extra_urls, *(str(entry.url) for entry in entries)]))
 
     # DB から既知 URL の last_modified を一括取得
-    db_last_modified = await store.get_last_modified_map(sitemap_urls)
+    db_last_modified = await store.get_last_modified_map(urls)
 
     rows = 0
     skipped_unchanged = 0
@@ -128,8 +132,7 @@ async def crawl_and_index(
     failed = 0
     head_checks = 0
 
-    for entry in entries:
-        url_str = str(entry.url)
+    for url_str in urls:
         db_lm = db_last_modified.get(url_str)
         needs_get, head_used = await _decide_needs_get(
             url_str=url_str,
@@ -147,6 +150,9 @@ async def crawl_and_index(
             page_result = await fetcher.fetch(url_str)
         except (httpx.HTTPStatusError, httpx.HTTPError):
             failed += 1
+            if url_str in extra_urls:
+                # 固定の URL は移動しても自動では追えないので、 気づけるように残す
+                logger.warning("extra page fetch failed: %s", url_str)
             continue
 
         if isinstance(page_result, NotModified):
@@ -227,6 +233,7 @@ async def run_weekly_crawl(
     store: _StoreLike,
     runs_repo: EtlRunsRepo,
     run_id: str,
+    extra_urls: Sequence[str] = (),
     now: Callable[[], datetime] | None = None,
     dry_run: bool = False,
 ) -> EtlRunResult:
@@ -242,6 +249,7 @@ async def run_weekly_crawl(
                 fetcher=fetcher,
                 embedder=embedder,
                 store=store,
+                extra_urls=extra_urls,
                 now=now,
                 dry_run=dry_run,
             )

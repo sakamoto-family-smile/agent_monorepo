@@ -13,6 +13,7 @@ import pytest
 
 from fujisawa_platform.etl import cli
 from fujisawa_platform.etl._runner import EtlRunResult
+from fujisawa_platform.etl.library_pages import LIBRARY_PAGE_URLS
 
 
 class _RecordedCall:
@@ -123,7 +124,9 @@ class TestDispatch:
         self, base_env: None, stub_resources: dict[str, Any]
     ) -> None:
         await cli.main_async(["weekly_crawl"])
-        assert stub_resources["run_calls"]["run_weekly_crawl"].call_count == 1
+        recorded_crawl = stub_resources["run_calls"]["run_weekly_crawl"]
+        assert recorded_crawl.call_count == 1
+        assert recorded_crawl.kwargs["extra_urls"] == LIBRARY_PAGE_URLS
         # 他の Job は呼ばれない
         for name, recorded in stub_resources["run_calls"].items():
             if name != "run_weekly_crawl":

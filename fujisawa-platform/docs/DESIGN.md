@@ -30,6 +30,7 @@
 | 2026-05-12 | 0.12 | Phase 4-2h step 3 実装 (terraform: Cloud Run Jobs × 7 + Cloud Scheduler × 6、配備可能状態) |
 | 2026-05-21 | 0.13 | `weekly_crawl_etl` 差分 crawl 化 (HEAD で Last-Modified 比較 → 更新有り URL のみ GET)。 sitemap 規模が想定 1,100 URL → 実測 7,906 URL で task timeout 内に完走不能だったため。 polite_fetcher に `head()` 追加、 `_runner.py` に orphan running reclassify 追加、 task_timeout 5400→28800 秒。 proposal §4.5.4 更新。 |
 | 2026-12-22 | 0.14 | 埋め込みを `gemini-embedding-001` に変更 (`text-embedding-004` は日本語を区別できなかった)。`reembed_pages` を追加。検索は ivfflat の全区切りを見る |
+| 2026-12-23 | 0.15 | `weekly_crawl_etl` で図書館サイトの固定ページ 27 件も取り込む (`etl/library_pages.py`) |
 
 ---
 
@@ -682,6 +683,7 @@ async def run_<job_name>(*, ..., archive: PdfArchive | None = None, ...):
 |---|---|
 | 起動 | `run_weekly_crawl(*, sitemap_url, fetcher_config, embedder, store, runs_repo, run_id, ...)` |
 | 処理 | sitemap.xml fetch → parse → 各 URL polite fetch → main 抽出 → embed → upsert_page |
+| sitemap 外のページ | `extra_urls` で渡し、sitemap より先に処理する。今は図書館サイトの 27 件 (`etl/library_pages.py`)。取得に失敗したら warning を残す |
 | 304 handling | `NotModified` を受けたら `skipped_not_modified` カウント、upsert なし |
 | 個別 URL 失敗 | 例外 (httpx.HTTPError) は捕捉して continue、`failed_urls` カウント |
 | 空本文 | `extract_main_text` が空文字を返したら `skipped_empty` カウント、upsert なし |

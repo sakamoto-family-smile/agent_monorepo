@@ -201,7 +201,7 @@ finally:
 | `fujisawa_platform.etl._repos.etl_runs` | `EtlRunsRepo` | 4-2a | ✅ 実装済 |
 | `fujisawa_platform.etl._html` | `extract_main_text` / `extract_title` (BeautifulSoup) | 4-2a | ✅ 実装済 |
 | `fujisawa_platform.etl.config` | `EtlConfig` (env: `FUJISAWA_ETL_*`) | 4-2a | ✅ 実装済 |
-| `fujisawa_platform.etl.weekly_crawl` | `run_weekly_crawl` / `crawl_and_index` (sitemap → pages) | 4-2a | ✅ 実装済 |
+| `fujisawa_platform.etl.weekly_crawl` | `run_weekly_crawl` / `crawl_and_index` (sitemap + 図書館サイトの固定ページ → pages) | 4-2a | ✅ 実装済 |
 | `fujisawa_platform.etl._repos.facilities` | `FacilitiesRepo` (replace_all) + `FacilityRecord` | 4-2b | ✅ 実装済 |
 | `fujisawa_platform.etl._html_table` | `extract_tables_with_links` (BS4 ベース、リンク URL 込み) | 4-2b | ✅ 実装済 |
 | `fujisawa_platform.etl.facility_parser` | `parse_authorized_table` / `parse_unauthorized_table` / `slugify_facility_id` | 4-2b | ✅ 実装済 |

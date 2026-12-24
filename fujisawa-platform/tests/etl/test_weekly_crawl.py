@@ -125,6 +125,67 @@ class TestCrawlAndIndexInitialRun:
         assert len(store.upserted) == 2
 
 
+class TestCrawlAndIndexExtraUrls:
+    """sitemap に載らない固定ページ (図書館サイト)。"""
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_extra_urls_are_indexed_once_before_sitemap(
+        self, fetcher_config: PoliteFetcherConfig
+    ) -> None:
+        city = "https://www.city.fujisawa.kanagawa.jp/page-a"
+        library = "https://www.lib.city.fujisawa.kanagawa.jp/guide/hour.html"
+        respx.get(_SITEMAP_URL).mock(
+            return_value=httpx.Response(200, content=_sitemap_xml([city, library])),
+        )
+        for url in (city, library):
+            respx.get(url).mock(
+                return_value=httpx.Response(200, text="<html><body>本文</body></html>")
+            )
+        store = _RecordingStore()
+
+        async with PoliteFetcher(fetcher_config) as fetcher:
+            outcome = await crawl_and_index(
+                sitemap_url=_SITEMAP_URL,
+                fetcher=fetcher,
+                embedder=MockEmbeddingClient(),
+                store=store,
+                extra_urls=[library],
+            )
+
+        assert outcome.rows_written == 2
+        assert [str(p.url) for p in store.upserted] == [library, city]
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_failed_extra_url_is_logged_and_does_not_stop_crawl(
+        self, fetcher_config: PoliteFetcherConfig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        city = "https://www.city.fujisawa.kanagawa.jp/page-a"
+        library = "https://www.lib.city.fujisawa.kanagawa.jp/moved.html"
+        respx.get(_SITEMAP_URL).mock(
+            return_value=httpx.Response(200, content=_sitemap_xml([city])),
+        )
+        respx.get(library).mock(return_value=httpx.Response(404))
+        respx.get(city).mock(
+            return_value=httpx.Response(200, text="<html><body>本文</body></html>")
+        )
+        store = _RecordingStore()
+
+        async with PoliteFetcher(fetcher_config) as fetcher:
+            outcome = await crawl_and_index(
+                sitemap_url=_SITEMAP_URL,
+                fetcher=fetcher,
+                embedder=MockEmbeddingClient(),
+                store=store,
+                extra_urls=[library],
+            )
+
+        assert outcome.failed_urls == 1
+        assert outcome.rows_written == 1
+        assert library in caplog.text
+
+
 class TestCrawlAndIndexIncremental:
     """DB に既存ページ有りのときの差分 crawl 挙動。"""
 
