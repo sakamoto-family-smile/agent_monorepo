@@ -69,6 +69,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---------------------------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
 
+# ベースイメージ同梱の pip 25.0.1 に脆弱性 (CVE-2026-13346) があるため上げる。
+# アプリは /app/.venv で動き pip は使わないが、イメージ検査で毎回出るので残さない
+RUN pip install --no-cache-dir --root-user-action=ignore --upgrade "pip>=26.2"
+
 # tini: signal handling (Cloud Run の SIGTERM を uvicorn に届ける)
 # ca-certificates: HTTPS 検証 (httpx + Vertex + LINE API)
 RUN apt-get update && \
