@@ -7,7 +7,7 @@
 | **Created** | 2026-12-24 |
 | **Updated** | 2026-12-26 |
 | **Target** | lifeplanner-agent（主）+ llm-client + llm-gateway |
-| **Related PRs** | #332 (設計), #333 (PR1), #335 (PR2) |
+| **Related PRs** | #332 (設計), #333 (PR1), #335 (PR2), #336 (PR3) |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
