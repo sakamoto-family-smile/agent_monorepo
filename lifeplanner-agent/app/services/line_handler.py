@@ -14,10 +14,12 @@ from dataclasses import dataclass
 from agents.orchestrator import run_chat
 from models.db import LineUserLink
 from repositories.scenario import get_scenario_for_household, list_scenarios
+from services.analyst.gateway import get_analyst_llm
 from services.anomalies import detect_anomalies
 from services.import_service import MAX_CSV_BYTES, confirm_held, import_csv
 from services.import_text import format_outcome, is_confirm_text
 from services.line_access import ensure_shared_link
+from services.line_analyst import reply_to_question
 from services.line_client import (
     LineBotClient,
     LineEvent,
@@ -66,6 +68,14 @@ HELP_TEXT = (
     "■ 取り込み\n"
     "CSV を送ると家計データとして取り込みます\n"
     "取り込み 確定 — 止めている取り込みを反映する"
+)
+
+QUESTION_EXAMPLES = (
+    "■ 質問\n"
+    "ふつうの文で聞けます\n"
+    "・先月の食費は?\n"
+    "・先月と比べて増えたのは何?\n"
+    "・今年の 5 万円以上の買い物を見せて"
 )
 
 UNKNOWN_COMMAND_HINT = (
@@ -147,9 +157,19 @@ async def _handle_text(event: LineTextEvent, deps: HandlerDeps) -> None:
         return
 
     # コマンドではない自然文
-    await deps.line_client.reply_text(
-        reply_token=event.reply_token,
-        text=WELCOME_TEXT if is_new else UNKNOWN_COMMAND_HINT,
+    analyst_llm = get_analyst_llm()
+    if is_new or analyst_llm is None:
+        text = WELCOME_TEXT if is_new else UNKNOWN_COMMAND_HINT
+        if is_new and analyst_llm is not None:
+            text = f"{text}\n\n{QUESTION_EXAMPLES}"
+        await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
+        return
+    await reply_to_question(
+        event,
+        household_id=link.household_id,
+        session=deps.session,
+        line_client=deps.line_client,
+        llm=analyst_llm,
     )
 
 
@@ -163,9 +183,8 @@ async def _dispatch_command(
     cmd, args = parts[0], parts[1:]
 
     if cmd == "/help":
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token, text=HELP_TEXT
-        )
+        text = HELP_TEXT if get_analyst_llm() is None else f"{HELP_TEXT}\n\n{QUESTION_EXAMPLES}"
+        await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
         return
 
     if cmd == "/whoami":

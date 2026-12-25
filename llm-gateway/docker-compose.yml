@@ -20,8 +20,12 @@ services:
       LANGFUSE_HOST: http://langfuse-web:3000
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY}
+      # langfuse_otel が出す 2 本目の span (raw_gen_ai_request) を止める。この span には、本文を伏せる
+      # ヘッダ (x-litellm-enable-message-redaction) を付けた呼び出しの本文もそのまま載る。
+      # 普段の入出力と利用量は 1 本目の span に残る (README「本文を Langfuse に残さない」)
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: NO_CONTENT
       # Vertex AI 専用のサービスアカウントの鍵 (README「Vertex AI」)。鍵がまだ無くても起動はでき、
-      # Vertex の別名 (fujisawa-*) を呼んだときだけ失敗する
+      # Vertex の別名 (fujisawa-* / household-analyst) を呼んだときだけ失敗する
       VERTEX_CREDENTIALS: /run/secrets/vertex/vertex-sa.json
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro

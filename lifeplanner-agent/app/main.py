@@ -12,6 +12,7 @@ from instrumentation import (
     shutdown_observability,
     start_upload_loop,
 )
+from services.analyst.gateway import is_misconfigured
 from services.database import close_db, init_db, init_engine
 from services.host_guard import HostGuardMiddleware
 from services.inbox import inbox_dir
@@ -38,10 +39,15 @@ def _warn_if_nobody_allowed() -> None:
         logger.warning("ALLOWED_LINE_USER_IDS is empty; LINE messages from everyone are ignored")
 
 
+def _warn_if_analyst_misconfigured() -> None:
+    if is_misconfigured():
+        logger.warning("ANALYST_ENABLED but LLM_GATEWAY_URL or LLM_GATEWAY_KEY is empty; questions are not answered")
+
+
 @asynccontextmanager
 async def _scheduler() -> AsyncIterator[None]:
-    """BACKUP_ENABLED か INBOX_ENABLED のときだけ、定期処理を裏で動かす。"""
-    if not (settings.backup_enabled or settings.inbox_enabled):
+    """BACKUP_ENABLED・INBOX_ENABLED・ANALYST_ENABLED のどれかのときだけ、定期処理を裏で動かす。"""
+    if not (settings.backup_enabled or settings.inbox_enabled or settings.analyst_enabled):
         yield
         return
     stop = asyncio.Event()
@@ -57,6 +63,7 @@ async def _scheduler() -> AsyncIterator[None]:
 async def lifespan(app: FastAPI):
     _ensure_data_dirs()
     _warn_if_nobody_allowed()
+    _warn_if_analyst_misconfigured()
     # ローカル開発では SQLAlchemy metadata から直接テーブルを作成する。
     # それ以外は Alembic を使う (SQLite の常駐では起動時に、Postgres ではデプロイの手順で)。
     if not _IS_LOCAL:

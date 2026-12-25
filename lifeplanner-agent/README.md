@@ -134,6 +134,7 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `APP_ENV` | `local` | `local` では起動時にテーブルを自動作成。それ以外では SQLite に Alembic の migration を適用し、`/docs` を出さない |
 | `LOG_LEVEL` | `info` | ログレベル |
 | `ALLOWED_HOSTS` | (空) | Webhook 以外の API を開く Host の追加分 (カンマ区切り)。`localhost` と `127.0.0.1` は常に可、ほかは 403 |
+| `HOUSEHOLD_API_ENABLED` | `true` | `false` で Webhook と `/health` 以外を 403 にする (常駐の compose では既定 `false`) |
 | `DB_URL` | `sqlite+aiosqlite:///data/lifeplanner.db` | DB 接続文字列 |
 | `MF_CSV_DIR` | `data/mf_csv` | CSV 配置先 (gitignore 済) |
 | `DEV_HOUSEHOLD_ID` | `dev-household-00000000` | 認証スタブ用フォールバック |
@@ -152,6 +153,9 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `BACKUP_DIR` | `<DATA_DIR>/backup` | バックアップの置き場所 |
 | `INBOX_ENABLED` | `false` | `true` で `<DATA_DIR>/inbox` に置いた CSV を 1 分ごとに取り込む |
 | `STALE_NOTICE_DAYS` | `35` | 取り込みがこの日数無いと LINE で一度だけ知らせる (`0` で知らせない) |
+| `ANALYST_ENABLED` | `false` | `true` で、LINE のコマンドでない文を家計の質問として答える (§0.11) |
+| `LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY` | - | 質問に使う llm-gateway の URL と専用のキー |
+| `LLM_GATEWAY_MODEL` | `household-analyst` | llm-gateway の別名 |
 | `HEALTHCHECK_PING_URL` | - | Healthchecks.io などの ping URL (任意) |
 | `LIFF_ID` | - | LIFF アプリ ID (`12345-abcdefg` 形式)。未設定なら `/liff/link.html` と `/api/line/liff-login` が 503 |
 | `LINE_LOGIN_CHANNEL_ID` | - | LINE Login チャネル ID (ID トークンの `aud` 検証用)。`/api/line/liff-login` 必須 |
@@ -182,7 +186,7 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 
 | コマンド | 動作 |
 |---|---|
-| (任意テキスト) | `/help` を案内 |
+| (任意テキスト) | `ANALYST_ENABLED=true` なら家計の質問として答える (§0.11)。`false` なら `/help` を案内 |
 | `/help` | コマンド一覧 |
 | `/whoami` | 連携状態と世帯 ID を表示 |
 | `/scenarios` | シナリオ一覧 |
@@ -256,6 +260,7 @@ Mac mini の常駐 (§0.11) では要らない。許可リストの人は最初�
 | `business_event` (action=`chat_completed`) | `POST /api/chat` 成功時 | `intent` / `scenario_count` / `narrative_chars` / `had_question` |
 | `business_event` (action=`csv_imported`) | CSV の取り込み時 (API・LINE・inbox・確定) | `source` / `status` / `imported` / `inserted` / `updated` / `removed` |
 | `business_event` (action=`webhook_processed`) | `POST /api/line/webhook` 完了時 | `received` / `handled` / `duplicate` / `failed` |
+| `business_event` (domain=`household_qa`、action=`answered` など) | LINE の質問に答えたとき | `outcome` / `tools` (道具の名前) / `llm_calls` / `rejected` / `elapsed_ms`。質問・答え・金額は入れない |
 | `business_event` (action=`liff_login`) | `POST /api/line/liff-login` 成功時 | `already_linked` |
 | `security_event` (check_type=`line_allowlist:*`) | 許可リストに無い人からの Webhook・LIFF ログイン | `action_taken`=`blocked`、`user_id` は userId のハッシュ |
 | `llm_call` | `AnthropicLLMClient.complete` / `VertexAnthropicLLMClient.complete` ごと | `llm_provider` / `llm_model` / `input_tokens` / `output_tokens` / `cache_read_tokens` / `latency_ms` |
@@ -348,8 +353,10 @@ PASS: 主要 4 アクション (...) 確認
 ## 0.11 Mac mini での常駐 (PROPOSAL-0022)
 
 `docker-compose.local.yml` で動かす。DB は SQLite (`data/local/lifeplanner.db`)、外からは Tailscale Funnel で
-`/api/line/webhook` だけが届く。家計の API は認証を持たないので、`127.0.0.1:8004` にしか出さず、Host が
-`localhost` / `127.0.0.1` 以外のリクエストも断る (ブラウザ経由で読まれるのを防ぐ)。
+`/api/line/webhook` だけが届く。家計の API は認証を持たず、`127.0.0.1:8004` に出しても同じ Mac のほかのコンテナから
+届くので、常駐では閉じる (Webhook と `/health` 以外は 403)。手元から使うときだけ
+`LIFEPLANNER_API_ENABLED=true make local-up-private` で開き、終わったら `make local-up` で閉じる。
+開いている間も、Host が `localhost` / `127.0.0.1` 以外のリクエストは断る (ブラウザ経由で読まれるのを防ぐ)。
 
 ```bash
 cp config/local.env.example config/local.env            # LINE の値と許可リスト
@@ -366,12 +373,11 @@ make local-up            # Funnel も起動
 | 操作 | コマンド |
 |---|---|
 | 停止 / ログ / 状態 | `make local-down` / `make local-logs` / `make local-ps` |
-| CSV を手元から取り込む | `curl -X POST http://127.0.0.1:8004/api/upload -H "X-Household-ID: family" -F "file=@<CSV>"` |
 | CSV を置いて取り込む | `data/local/inbox/` に CSV を置く (1〜2 分で取り込み、結果を LINE で知らせる) |
 | 今すぐバックアップ | `make backup-now` (→ `data/local/backup/`) |
 | 外部 SSD へ毎日写す | `LIFEPLANNER_OFFSITE_DIR=/Volumes/<SSD>/lifeplanner make offsite-install` |
 
-- 手元から API を使うときは `X-Household-ID` に `LINE_HOUSEHOLD_ID` と同じ値 (既定 `family`) を付ける。付けないと別の世帯を見る。
+- 手元から API を使うときは、上のとおり API を開き、`X-Household-ID` に `LINE_HOUSEHOLD_ID` と同じ値 (既定 `family`) を付ける。付けないと別の世帯を見る。
 - `lifeplanner.db` は起動中にホストから直接開かない。中を見るときはバックアップを開く。
 - 戻すとき: `make local-down` → 今の `lifeplanner.db` と、あれば `-wal` / `-shm` を退避 → バックアップを `data/local/lifeplanner.db` に置く → `make local-up`。
 
@@ -386,6 +392,31 @@ ME の「収入・支出詳細」の CSV を、**ファイル名を変えずに*
   正しくなければ、その期間の CSV を取り直して送る (止めていた方は捨てる)。
 - 原本は `data/local/archive/` に残す。inbox のファイルは取り込めたら消し、読めなかったら `inbox/failed/` に移す。
 - 35 日取り込みが無いと、LINE で一度だけ知らせる。
+
+### 家計の質問
+
+「先月の食費は?」「前の月より増えたのは何?」のように、LINE でふつうの文を送ると答える。使う前に llm-gateway を用意する。
+
+```bash
+cd ../llm-gateway && make up
+make household-key ENV_FILE=../lifeplanner-agent/config/local.env    # キーを書き込む (画面には出ない)
+cd ../lifeplanner-agent    # config/local.env で ANALYST_ENABLED=true にしてから
+make local-up
+```
+
+- コンテナからは `http://host.docker.internal:4000` で gateway を呼ぶ (Docker Desktop for Mac の前提)。
+  ほかのエージェントから届かないよう、共有のネットワーク `llm-gateway-agents` には入らない。
+- 質問・直近の会話 (30 分・10 往復まで) と、集計の結果・明細の一部 (日付・店名・金額・分類、最大 30 件) を Vertex AI の Gemini に送る。
+  口座名・メモ・ME の ID は送らない。会話は DB に 30 日残して消す。
+- 計算は道具 (`app/services/analyst/tools.py`) が行う。答えの数字が道具の結果に無ければ 1 回だけ書き直させ、
+  それでも合わなければ集計表をそのまま送る。照合するのは数字だけで、増減の向きや原因の説明までは確かめない。
+- 末尾の「調べた条件」と「データ: ◯日まで」はプログラムが付ける。取り込んでいない期間は 0 円とせず「まだ取り込まれていない」と答える。
+
+モデルや指示文を替えたら、架空の家計データへの 30 問で確かめる (実データは使わない。1 回 約 0.4 USD)。
+
+```bash
+LLM_GATEWAY_URL=http://127.0.0.1:4000 LLM_GATEWAY_KEY=<キー> uv run python scripts/eval_analyst.py [--only 1,5] [--verbose]
+```
 
 ---
 

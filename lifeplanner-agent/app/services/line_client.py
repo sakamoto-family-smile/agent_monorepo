@@ -19,6 +19,10 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 
+# LINE の上限
+_QUICK_REPLY_MAX = 13
+_QUICK_REPLY_LABEL_MAX = 20
+
 
 # ---------------------------------------------------------------------------
 # イベントモデル (SDK 型への依存をルート層に漏らさないための内製 DTO)
@@ -59,13 +63,21 @@ class LineBotClient(Protocol):
     def parse_events(self, *, body: bytes, signature: str) -> list[LineEvent]:
         """署名検証 + イベントパース。失敗時は InvalidSignatureError を raise。"""
 
-    async def reply_text(self, *, reply_token: str, text: str) -> None: ...
+    async def reply_text(
+        self, *, reply_token: str, text: str, quick_replies: tuple[str, ...] = ()
+    ) -> None:
+        """quick_replies は押すとその文を送るボタン。"""
 
     async def reply_flex(
         self, *, reply_token: str, alt_text: str, contents: dict
     ) -> None: ...
 
-    async def push_text(self, *, line_user_id: str, text: str) -> None: ...
+    async def push_text(
+        self, *, line_user_id: str, text: str, quick_replies: tuple[str, ...] = ()
+    ) -> None: ...
+
+    async def show_loading(self, *, line_user_id: str, seconds: int) -> None:
+        """「入力中」の表示を出す (返事を送ると消える)。"""
 
     async def get_message_content(self, *, message_id: str) -> bytes: ...
 
@@ -89,6 +101,23 @@ class InvalidSignatureError(Exception):
 def _trim(text: str) -> str:
     """LINE の文字数上限 (5000) を超えると API エラーになるため念のため切り詰める。"""
     return text if len(text) <= 4900 else text[:4900] + "\n…（以下省略）"
+
+
+def _text_message(text: str, quick_replies: tuple[str, ...]):
+    from linebot.v3.messaging import (
+        MessageAction,
+        QuickReply,
+        QuickReplyItem,
+        TextMessage,
+    )
+
+    if not quick_replies:
+        return TextMessage(text=_trim(text))
+    items = [
+        QuickReplyItem(action=MessageAction(label=q[:_QUICK_REPLY_LABEL_MAX], text=q))
+        for q in quick_replies[:_QUICK_REPLY_MAX]
+    ]
+    return TextMessage(text=_trim(text), quick_reply=QuickReply(items=items))
 
 
 class LineBotSdkClient:
@@ -160,8 +189,10 @@ class LineBotSdkClient:
             # 画像・スタンプ等は現状無視
         return result
 
-    async def reply_text(self, *, reply_token: str, text: str) -> None:
-        from linebot.v3.messaging import ReplyMessageRequest, TextMessage
+    async def reply_text(
+        self, *, reply_token: str, text: str, quick_replies: tuple[str, ...] = ()
+    ) -> None:
+        from linebot.v3.messaging import ReplyMessageRequest
 
         if not reply_token:
             # push API 相当に切り替える余地はあるが、MVP は reply のみ
@@ -170,7 +201,7 @@ class LineBotSdkClient:
         await self._messaging.reply_message(
             ReplyMessageRequest(
                 reply_token=reply_token,
-                messages=[TextMessage(text=_trim(text))],
+                messages=[_text_message(text, quick_replies)],
             )
         )
 
@@ -196,11 +227,20 @@ class LineBotSdkClient:
             )
         )
 
-    async def push_text(self, *, line_user_id: str, text: str) -> None:
-        from linebot.v3.messaging import PushMessageRequest, TextMessage
+    async def push_text(
+        self, *, line_user_id: str, text: str, quick_replies: tuple[str, ...] = ()
+    ) -> None:
+        from linebot.v3.messaging import PushMessageRequest
 
         await self._messaging.push_message(
-            PushMessageRequest(to=line_user_id, messages=[TextMessage(text=_trim(text))])
+            PushMessageRequest(to=line_user_id, messages=[_text_message(text, quick_replies)])
+        )
+
+    async def show_loading(self, *, line_user_id: str, seconds: int) -> None:
+        from linebot.v3.messaging import ShowLoadingAnimationRequest
+
+        await self._messaging.show_loading_animation(
+            ShowLoadingAnimationRequest(chat_id=line_user_id, loading_seconds=seconds)
         )
 
     async def get_message_content(self, *, message_id: str) -> bytes:

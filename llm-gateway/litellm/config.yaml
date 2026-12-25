@@ -50,6 +50,16 @@ model_list:
       vertex_project: os.environ/VERTEX_PROJECT
       vertex_location: os.environ/VERTEX_LOCATION
       vertex_credentials: os.environ/VERTEX_CREDENTIALS
+  # lifeplanner-agent の家計の質問 (PROPOSAL-0022)。道具 (集計の関数) を選んで呼び、結果を文にする。
+  # 思考は low (期間や分類を選ぶ分だけ考えさせる)。答えの金額は道具が計算し、アプリが照合する。
+  # anthropic/ (定額プラン) に向けられないのは fujisawa-answer と同じ
+  - model_name: household-analyst
+    litellm_params:
+      model: vertex_ai/gemini-3.5-flash
+      reasoning_effort: low
+      vertex_project: os.environ/VERTEX_PROJECT
+      vertex_location: os.environ/VERTEX_LOCATION
+      vertex_credentials: os.environ/VERTEX_CREDENTIALS
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

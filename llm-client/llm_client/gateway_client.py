@@ -40,6 +40,30 @@ class GatewayResponse:
     raw: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class GatewayToolCall:
+    """道具の呼び出し 1 つ。`arguments` は LLM が書いた JSON の文字列のまま (検証は呼び出し側)。"""
+
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass(frozen=True)
+class GatewayToolTurn:
+    """道具付きの呼び出し 1 回の結果。
+
+    `message` は受け取った assistant のメッセージそのもの。続きを送るときは、変えずに履歴へ足す
+    (Gemini の thought signature が入っていて、欠けると断られる)。
+    """
+
+    message: dict[str, Any]
+    text: str
+    tool_calls: tuple[GatewayToolCall, ...]
+    usage: LLMUsage
+    stop_reason: str | None = None
+
+
 class GatewayLLMClient:
     """LLM gateway 経由のクライアント (`LLMClient` Protocol 準拠)。
 
@@ -66,6 +90,8 @@ class GatewayLLMClient:
         timeout: float = _DEFAULT_TIMEOUT_SEC,
         on_call: OnCallCallback | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        extra_headers: dict[str, str] | None = None,
+        include_error_body: bool = True,
     ) -> None:
         if not base_url:
             raise ValueError("base_url is required")
@@ -79,6 +105,9 @@ class GatewayLLMClient:
         self._timeout = timeout
         self._on_call = on_call
         self._transport = transport  # テストで httpx.MockTransport を渡す
+        self._extra_headers = dict(extra_headers or {})
+        # 応答の本文には送った内容が入りうる。個人の情報を送るときは False にする
+        self._include_error_body = include_error_body
 
     async def complete(
         self,
@@ -133,7 +162,6 @@ class GatewayLLMClient:
         messages: list[ChatMessage],
         temperature: float | None,
     ) -> tuple[str, LLMUsage]:
-        started = time.monotonic()
         body = _build_body(
             model=self._model,
             system=system,
@@ -141,6 +169,36 @@ class GatewayLLMClient:
             max_tokens=self._max_tokens,
             temperature=temperature if temperature is not None else self._temperature,
         )
+        resp = await self._call(body)
+        return resp.text, resp.usage
+
+    async def complete_with_tools(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+    ) -> GatewayToolTurn:
+        """OpenAI 形式の履歴と道具の定義を送り、1 回分の応答を返す (道具の実行と繰り返しは呼び出し側)。"""
+        body: dict[str, Any] = {
+            "model": self._model,
+            "messages": messages,
+            "tools": tools,
+            "max_tokens": self._max_tokens,
+        }
+        if self._temperature is not None:
+            body["temperature"] = self._temperature
+        resp = await self._call(body)
+        message = resp.raw["choices"][0].get("message") or {}
+        return GatewayToolTurn(
+            message=message,
+            text=resp.text,
+            tool_calls=_parse_tool_calls(message),
+            usage=resp.usage,
+            stop_reason=resp.stop_reason,
+        )
+
+    async def _call(self, body: dict[str, Any]) -> GatewayResponse:
+        started = time.monotonic()
         try:
             data = await self._post(body)
             resp = _parse_response(data, model=self._model)
@@ -162,18 +220,19 @@ class GatewayLLMClient:
             started=started,
             error=None,
         )
-        return resp.text, resp.usage
+        return resp
 
     async def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
             r = await client.post(
                 self._url,
                 json=body,
-                headers={"Authorization": f"Bearer {self._api_key}"},
+                headers={**self._extra_headers, "Authorization": f"Bearer {self._api_key}"},
             )
         if r.status_code >= 400:
+            detail = f": {r.text[:_ERROR_BODY_LIMIT]}" if self._include_error_body else ""
             raise GatewayError(
-                f"LLM gateway returned {r.status_code}: {r.text[:_ERROR_BODY_LIMIT]}",
+                f"LLM gateway returned {r.status_code}{detail}",
                 status_code=r.status_code,
             )
         try:
@@ -228,4 +287,25 @@ def _parse_response(data: dict[str, Any], *, model: str) -> GatewayResponse:
     )
 
 
-__all__ = ["GatewayError", "GatewayLLMClient", "GatewayResponse"]
+def _parse_tool_calls(message: dict[str, Any]) -> tuple[GatewayToolCall, ...]:
+    calls = message.get("tool_calls") or []
+    try:
+        return tuple(
+            GatewayToolCall(
+                id=c["id"],
+                name=c["function"]["name"],
+                arguments=c["function"].get("arguments") or "{}",
+            )
+            for c in calls
+        )
+    except (KeyError, TypeError, AttributeError) as err:
+        raise GatewayError("LLM gateway returned malformed tool_calls") from err
+
+
+__all__ = [
+    "GatewayError",
+    "GatewayLLMClient",
+    "GatewayResponse",
+    "GatewayToolCall",
+    "GatewayToolTurn",
+]
