@@ -3,8 +3,14 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 
-import pytest
 import pytest_asyncio
+
+# LINE の許可リスト。実際の userId は 33 文字だが、読みやすさのため短い名前を直接入れる
+ALLOWED_TEST_USERS = {
+    "U_alice": "夫",
+    "U_bob": "妻",
+    "U_stub_line_user": "LIFF",
+}
 
 
 @pytest_asyncio.fixture
@@ -18,6 +24,7 @@ async def db_session(tmp_path, monkeypatch):
 
     # services.database のモジュール状態をリセット
     import importlib
+
     import config
     importlib.reload(config)
     from services import database as db_mod
@@ -45,12 +52,15 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("MF_CSV_DIR", str(tmp_path / "mf_csv"))
     monkeypatch.setenv("DEV_HOUSEHOLD_ID", "test-household")
+    monkeypatch.setenv("LINE_HOUSEHOLD_ID", "test-household")
     # LLM をモック化して外部 API を叩かない
     monkeypatch.setenv("LLM_MOCK_MODE", "true")
 
     import importlib
+
     import config
     importlib.reload(config)
+    monkeypatch.setattr(config.settings, "allowed_line_users", dict(ALLOWED_TEST_USERS))
     from services import database as db_mod
     importlib.reload(db_mod)
     from services import llm_client as llm_mod
@@ -62,7 +72,7 @@ async def client(tmp_path, monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
     async with AsyncClient(
-        transport=ASGITransport(app=main.app), base_url="http://test"
+        transport=ASGITransport(app=main.app), base_url="http://localhost"
     ) as c:
         # lifespan を手動で走らせる
         async with main.app.router.lifespan_context(main.app):

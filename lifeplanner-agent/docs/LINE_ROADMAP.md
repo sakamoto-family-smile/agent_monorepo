@@ -188,7 +188,7 @@ PR は **High 2 件 (E07/E08) を 1 PR に**、**Mid 3 件 (E06/E11/E03) を 1 P
 - Flex bubble の合計サイズには 50KB 上限あり (carousel 多 bubble で注意)
 
 ### データ
-- `/api/profile/*` は `Depends(get_household_id)` で `DEV_HOUSEHOLD_ID` を見るため、LINE 経由のテストでは `/link` で同じ household_id に紐付けが必要 (`tests/test_line_handler_analysis.py:_link_to_dev_household`)
+- `/api/profile/*` は `Depends(get_household_id)` で `DEV_HOUSEHOLD_ID` を見るため、LINE 経由のテストでは `LINE_HOUSEHOLD_ID` を同じ値にする (`tests/conftest.py`)
 - 取り込み済 transactions が 12 ヶ月分ない世帯は `compute_expense_baseline` の年率換算が荒い。最低 3 ヶ月推奨
 
 ### テスト / CI

@@ -252,6 +252,17 @@ class LineUserLink(Base):
     )
 
 
+class ProcessedEvent(Base):
+    """処理済みの LINE Webhook イベント。再送された同じイベントを二度処理しないために残す。"""
+
+    __tablename__ = "processed_events"
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class SimulationResultRow(Base):
     """シミュレーション実行結果(年次)。"""
 

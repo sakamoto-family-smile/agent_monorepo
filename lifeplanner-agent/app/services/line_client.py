@@ -31,6 +31,7 @@ class LineTextEvent:
     line_user_id: str
     reply_token: str
     text: str
+    webhook_event_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class LineFileEvent:
     message_id: str
     file_name: str
     file_size: int
+    webhook_event_id: str = ""
 
 
 LineEvent = LineTextEvent | LineFileEvent
@@ -107,22 +109,23 @@ class LineBotSdkClient:
             FileMessageContent,
             MessageEvent,
             TextMessageContent,
+            UserSource,
         )
 
         try:
             raw_events = self._parser.parse(body.decode("utf-8"), signature)
-        except _SdkInvalidSignature as e:
+        except (_SdkInvalidSignature, UnicodeDecodeError) as e:
             raise InvalidSignatureError(str(e)) from e
 
         result: list[LineEvent] = []
         for ev in raw_events:
             if not isinstance(ev, MessageEvent):
                 continue
-            source = getattr(ev, "source", None)
-            user_id = getattr(source, "user_id", None) if source else None
-            if not user_id:
-                # グループ・ルーム・userId 非同意などはスキップ
+            # 家計の話がほかの人に見えないよう、1 対 1 のトークだけを扱う
+            # (グループ・ルームは userId が付いていてもスキップ)
+            if not isinstance(ev.source, UserSource) or not ev.source.user_id:
                 continue
+            user_id = ev.source.user_id
             reply_token = getattr(ev, "reply_token", "") or ""
             msg = ev.message
             if isinstance(msg, TextMessageContent):
@@ -132,6 +135,7 @@ class LineBotSdkClient:
                         line_user_id=user_id,
                         reply_token=reply_token,
                         text=msg.text or "",
+                        webhook_event_id=ev.webhook_event_id or "",
                     )
                 )
             elif isinstance(msg, FileMessageContent):
@@ -143,6 +147,7 @@ class LineBotSdkClient:
                         message_id=msg.id,
                         file_name=msg.file_name or "unnamed",
                         file_size=int(msg.file_size or 0),
+                        webhook_event_id=ev.webhook_event_id or "",
                     )
                 )
             # 画像・スタンプ等は現状無視

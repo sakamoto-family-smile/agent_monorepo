@@ -1,0 +1,32 @@
+# このイメージ専用 (リポジトリ直下の .dockerignore の代わりに使われる)。
+# 使うものだけを通し、家計データと秘密情報が build context に入らないようにする
+*
+!analytics-platform/pyproject.toml
+!analytics-platform/README.md
+!analytics-platform/analytics_platform
+!llm-client/pyproject.toml
+!llm-client/README.md
+!llm-client/llm_client
+!lifeplanner-agent/pyproject.toml
+!lifeplanner-agent/uv.lock
+!lifeplanner-agent/README.md
+!lifeplanner-agent/alembic.ini
+!lifeplanner-agent/app
+!lifeplanner-agent/infra
+!lifeplanner-agent/data/benchmarks
+!lifeplanner-agent/data/category_mappings
+!lifeplanner-agent/data/tax_tables
+
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.db
+**/*.pem
+**/*.key
+**/*-key.json
+**/*service-account*.json
+**/*credentials*.json
+**/.terraform/
+**/*.tfstate
+**/*.tfstate.*
+**/terraform.tfvars

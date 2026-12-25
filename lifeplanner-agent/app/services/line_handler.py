@@ -9,16 +9,16 @@
 from __future__ import annotations
 
 import logging
-import uuid
 from dataclasses import dataclass
 
 from agents.csv_importer import parse_bytes
 from agents.orchestrator import run_chat
+from models.db import LineUserLink
 from repositories.household import ensure_household
-from repositories.line_link import create_link, delete_link, get_link
 from repositories.scenario import get_scenario_for_household, list_scenarios
 from repositories.transaction import upsert_transactions
 from services.anomalies import detect_anomalies
+from services.line_access import ensure_shared_link
 from services.line_client import (
     LineBotClient,
     LineEvent,
@@ -51,14 +51,10 @@ logger = logging.getLogger(__name__)
 
 HELP_TEXT = (
     "【ライフプランナー Bot コマンド】\n"
-    "■ 連携\n"
     "/help — このヘルプ\n"
-    "/whoami — 連携状態を表示\n"
-    "/invite — 配偶者に共有するコマンドを表示\n"
-    "/link <世帯ID> — 既存の世帯に参加\n"
-    "/unlink — 自分の連携を解除\n"
+    "/whoami — 自分の userId と世帯を表示\n"
     "\n"
-    "■ 分析 (PR 2)\n"
+    "■ 分析\n"
     "/summary [今月|先月|今年|YYYY-MM YYYY-MM] — 月次サマリ\n"
     "/networth [YYYY-MM-DD] — 純資産 (資産・負債内訳)\n"
     "/anomalies [YYYY-MM] — 3σ 異常検知 (直近 6 ヶ月平均との比較)\n"
@@ -76,8 +72,9 @@ UNKNOWN_COMMAND_HINT = (
     "認識できない入力でした。/help でコマンド一覧を見られます。"
 )
 
-NEED_LINK_HINT = (
-    "まだ世帯に連携されていません。何か一言送ると新しい世帯を自動作成します。"
+WELCOME_TEXT = (
+    "はじめまして。家族の家計データにつなぎました。\n"
+    "CSV を送ると取り込みます。/help でコマンド一覧を確認できます。"
 )
 
 
@@ -129,7 +126,7 @@ async def handle_event(event: LineEvent, deps: HandlerDeps) -> None:
     elif isinstance(event, LineFileEvent):
         await _handle_file(event, deps)
     else:
-        logger.warning("Unhandled event type: %r", event)
+        logger.warning("Unhandled event type: %s", type(event).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -139,26 +136,22 @@ async def handle_event(event: LineEvent, deps: HandlerDeps) -> None:
 
 async def _handle_text(event: LineTextEvent, deps: HandlerDeps) -> None:
     raw = event.text.strip()
-    link = await get_link(deps.session, event.line_user_id)
+    link, is_new = await ensure_shared_link(deps.session, event.line_user_id)
 
     if raw.startswith("/"):
         await _dispatch_command(raw, link, event, deps)
         return
 
     # コマンドではない自然文
-    if link is None:
-        # 初回接触 → 自動連携
-        await _auto_link(event, deps)
-        return
-
     await deps.line_client.reply_text(
-        reply_token=event.reply_token, text=UNKNOWN_COMMAND_HINT
+        reply_token=event.reply_token,
+        text=WELCOME_TEXT if is_new else UNKNOWN_COMMAND_HINT,
     )
 
 
 async def _dispatch_command(
     raw: str,
-    link,  # LineUserLink | None
+    link: LineUserLink,
     event: LineTextEvent,
     deps: HandlerDeps,
 ) -> None:
@@ -171,40 +164,10 @@ async def _dispatch_command(
         )
         return
 
-    if cmd == "/link":
-        await _cmd_link(args, link, event, deps)
-        return
-
-    # /help と /link 以外は連携必須
-    if link is None:
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token, text=NEED_LINK_HINT
-        )
-        return
-
     if cmd == "/whoami":
         await deps.line_client.reply_text(
             reply_token=event.reply_token,
             text=f"LINE userId={event.line_user_id}\n世帯ID={link.household_id}",
-        )
-        return
-
-    if cmd == "/invite":
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token,
-            text=(
-                "配偶者に以下のコマンドを送ってもらってください:\n"
-                f"/link {link.household_id}"
-            ),
-        )
-        return
-
-    if cmd == "/unlink":
-        await delete_link(deps.session, event.line_user_id)
-        await deps.session.commit()
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token,
-            text="連携を解除しました。/help で利用可能なコマンドを確認できます。",
         )
         return
 
@@ -241,75 +204,6 @@ async def _dispatch_command(
 # ---------------------------------------------------------------------------
 # コマンド実装
 # ---------------------------------------------------------------------------
-
-
-def _generate_household_id() -> str:
-    # 24 文字程度にしておくと LINE 上で扱いやすい
-    return f"line-{uuid.uuid4().hex[:20]}"
-
-
-async def _auto_link(event: LineTextEvent, deps: HandlerDeps) -> None:
-    household_id = _generate_household_id()
-    await ensure_household(deps.session, household_id, name=f"LINE {household_id}")
-    await create_link(
-        deps.session, line_user_id=event.line_user_id, household_id=household_id
-    )
-    await deps.session.commit()
-    await deps.line_client.reply_text(
-        reply_token=event.reply_token,
-        text=(
-            "はじめまして。新しい世帯を作成し、あなたを紐付けました。\n"
-            f"世帯ID: {household_id}\n\n"
-            "配偶者と共有する場合は /invite を送ってください。\n"
-            "CSV を送るとこの世帯に取り込まれます。\n"
-            "/help でコマンド一覧を確認できます。"
-        ),
-    )
-
-
-async def _cmd_link(
-    args: list[str],
-    link,  # LineUserLink | None
-    event: LineTextEvent,
-    deps: HandlerDeps,
-) -> None:
-    if link is not None:
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token,
-            text=(
-                f"既に世帯 {link.household_id} に連携済みです。"
-                "他の世帯に移る場合は /unlink してから再度 /link してください。"
-            ),
-        )
-        return
-
-    if len(args) != 1:
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token,
-            text="使い方: /link <世帯ID>",
-        )
-        return
-
-    household_id = args[0]
-    # 既存チェック — 存在しない世帯への紐付けは禁止
-    from repositories.household import get_household
-
-    existing = await get_household(deps.session, household_id)
-    if existing is None:
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token,
-            text=f"世帯 {household_id} は見つかりませんでした。",
-        )
-        return
-
-    await create_link(
-        deps.session, line_user_id=event.line_user_id, household_id=household_id
-    )
-    await deps.session.commit()
-    await deps.line_client.reply_text(
-        reply_token=event.reply_token,
-        text=f"世帯 {household_id} に参加しました。",
-    )
 
 
 async def _cmd_scenarios(
@@ -573,16 +467,7 @@ _MAX_LINE_FILE_BYTES = 5 * 1024 * 1024  # 5MB (/api/upload と揃える)
 
 
 async def _handle_file(event: LineFileEvent, deps: HandlerDeps) -> None:
-    link = await get_link(deps.session, event.line_user_id)
-    if link is None:
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token,
-            text=(
-                "ファイルを受け取るには先に世帯連携が必要です。"
-                "何か一言送ると自動で世帯を作成します。"
-            ),
-        )
-        return
+    link, _ = await ensure_shared_link(deps.session, event.line_user_id)
 
     if event.file_size > _MAX_LINE_FILE_BYTES:
         await deps.line_client.reply_text(

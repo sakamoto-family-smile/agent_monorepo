@@ -4,6 +4,7 @@ data/mf_csv/*
 !data/mf_csv/README.md
 
 # DB / ローカル永続ストア
+data/local/
 data/*.db
 data/*.sqlite*
 tmp/
@@ -24,6 +25,8 @@ data/_integration_check/
 .env
 .env.local
 .env.*.local
+config/local.env
+config/tailscale.env
 *.pem
 *.key
 

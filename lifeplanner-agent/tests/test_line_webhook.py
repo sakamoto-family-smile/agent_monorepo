@@ -162,7 +162,7 @@ async def test_webhook_returns_401_on_invalid_signature(client, stub):
 async def test_webhook_returns_200_and_counts_events(client, stub):
     stub.events_to_return = [_text_event("/help")]
     body = await _post_webhook(client)
-    assert body == {"received": 1, "handled": 1}
+    assert body == {"received": 1, "accepted": 1}
     assert len(stub.replies) == 1
     assert "help" in stub.replies[0]["text"].lower() or "/help" in stub.replies[0]["text"]
 
@@ -180,141 +180,171 @@ async def test_handler_exception_still_returns_200(client, stub, monkeypatch):
 
     stub.events_to_return = [_text_event("/help")]
     body = await _post_webhook(client)
-    assert body["received"] == 1
-    assert body["handled"] == 0
+    assert body == {"received": 1, "accepted": 1}
+    # 黙って終わらず、失敗したことを本人に伝える
+    assert [r["text"] for r in stub.replies] == [line_route.ERROR_REPLY]
 
 
 # ---------------------------------------------------------------------------
-# 自動連携: 未連携ユーザーが自然文を送ると世帯が自動作成される
+# 許可した人は、全員が同じ世帯につながる
 # ---------------------------------------------------------------------------
 
 
-async def test_first_text_from_new_user_auto_creates_household(client, stub):
+async def test_first_text_links_to_shared_household(client, stub):
     stub.events_to_return = [_text_event("こんにちは")]
     await _post_webhook(client)
-
-    assert len(stub.replies) == 1
-    reply = stub.replies[0]["text"]
-    assert "はじめまして" in reply
-    assert "世帯ID:" in reply
-    # 自動生成 ID は `line-` prefix
-    assert "line-" in reply
+    assert "はじめまして" in stub.replies[0]["text"]
 
 
-async def test_whoami_after_auto_link_shows_household(client, stub):
-    stub.events_to_return = [_text_event("こんにちは")]
+async def test_all_allowed_users_share_one_household(client, stub):
+    stub.events_to_return = [
+        _text_event("/whoami", user_id="U_alice"),
+        _text_event("/whoami", user_id="U_bob"),
+    ]
     await _post_webhook(client)
-    stub.replies.clear()
+    assert "LINE userId=U_alice" in stub.replies[0]["text"]
+    assert "LINE userId=U_bob" in stub.replies[1]["text"]
+    assert all("世帯ID=test-household" in r["text"] for r in stub.replies)
+
+
+async def test_user_linked_to_another_household_is_moved_to_shared_one(client, stub):
+    from repositories.household import ensure_household
+    from repositories.line_link import create_link
+    from services import database
+
+    async with database.session_scope() as session:
+        await ensure_household(session, "line-old", name="old")
+        await create_link(session, line_user_id="U_alice", household_id="line-old")
+        await session.commit()
 
     stub.events_to_return = [_text_event("/whoami")]
-    await _post_webhook(client)
-
-    reply = stub.replies[0]["text"]
-    assert "LINE userId=U_alice" in reply
-    assert "世帯ID=line-" in reply
-
-
-# ---------------------------------------------------------------------------
-# /help はいつでも動く
-# ---------------------------------------------------------------------------
-
-
-async def test_help_works_without_link(client, stub):
-    stub.events_to_return = [_text_event("/help", user_id="U_new")]
-    await _post_webhook(client)
-    assert "/help" in stub.replies[0]["text"]
-    assert "/link" in stub.replies[0]["text"]
-
-
-# ---------------------------------------------------------------------------
-# /link
-# ---------------------------------------------------------------------------
-
-
-async def test_link_to_existing_household_succeeds(client, stub):
-    # 世帯 test-household は `client` fixture の DEV_HOUSEHOLD_ID、まだ households テーブルに
-    # 入っていないので API 経由で作成する。/api/scenarios を呼ぶと ensure_household が走る
-    r = await client.post(
-        "/api/scenarios",
-        json={
-            "name": "Base",
-            "description": "",
-            "primary_salary": "6000000",
-            "start_year": 2026,
-            "horizon_years": 30,
-        },
-    )
-    assert r.status_code == 201
-
-    stub.events_to_return = [_text_event("/link test-household", user_id="U_bob")]
-    await _post_webhook(client)
-
-    assert "参加しました" in stub.replies[0]["text"]
-
-    # /whoami で確認
-    stub.replies.clear()
-    stub.events_to_return = [_text_event("/whoami", user_id="U_bob")]
     await _post_webhook(client)
     assert "世帯ID=test-household" in stub.replies[0]["text"]
 
 
-async def test_link_to_missing_household_rejected(client, stub):
-    stub.events_to_return = [_text_event("/link unknown-household-xyz", user_id="U_c")]
+async def test_help_works_on_first_contact(client, stub):
+    stub.events_to_return = [_text_event("/help")]
     await _post_webhook(client)
-    assert "見つかりませんでした" in stub.replies[0]["text"]
+    assert "/whoami" in stub.replies[0]["text"]
 
 
-async def test_link_when_already_linked_is_rejected(client, stub):
-    # 自動連携させる
-    stub.events_to_return = [_text_event("hi", user_id="U_d")]
+@pytest.mark.parametrize("command", ["/link other-household", "/invite", "/unlink"])
+async def test_household_switching_commands_are_gone(client, stub, command):
+    stub.events_to_return = [_text_event(command), _text_event("/whoami")]
     await _post_webhook(client)
-    stub.replies.clear()
-
-    stub.events_to_return = [_text_event("/link test-household", user_id="U_d")]
-    await _post_webhook(client)
-    assert "既に世帯" in stub.replies[0]["text"]
-    assert "/unlink" in stub.replies[0]["text"]
-
-
-async def test_link_requires_one_argument(client, stub):
-    stub.events_to_return = [_text_event("/link", user_id="U_e")]
-    await _post_webhook(client)
-    assert "使い方" in stub.replies[0]["text"]
+    assert "認識できない" in stub.replies[0]["text"]
+    assert "世帯ID=test-household" in stub.replies[1]["text"]
 
 
 # ---------------------------------------------------------------------------
-# /invite / /unlink
+# 許可リスト・二重処理・本文の上限・ログ
 # ---------------------------------------------------------------------------
 
 
-async def test_invite_shows_link_command_with_household_id(client, stub):
-    # 自動連携
-    stub.events_to_return = [_text_event("hi", user_id="U_f")]
+async def _count(model) -> int:
+    from services import database
+    from sqlalchemy import func, select
+
+    async with database.session_scope() as session:
+        return await session.scalar(select(func.count()).select_from(model))
+
+
+async def test_stranger_is_ignored_without_reply_or_household(client, stub):
+    from models.db import Household, LineUserLink
+
+    stub.events_to_return = [
+        _text_event("こんにちは", user_id="U_stranger"),
+        _file_event(user_id="U_stranger"),
+    ]
+    body = await _post_webhook(client)
+    assert body == {"received": 2, "accepted": 0}
+    assert stub.replies == []
+    assert await _count(LineUserLink) == 0
+    assert await _count(Household) == 0
+
+
+async def test_empty_allowlist_denies_everyone(client, stub, monkeypatch):
+    import config
+
+    monkeypatch.setattr(config.settings, "allowed_line_users", {})
+    stub.events_to_return = [_text_event("/help")]
+    assert (await _post_webhook(client))["accepted"] == 0
+    assert stub.replies == []
+
+
+async def test_redelivered_event_is_processed_once(client, stub):
+    event = LineTextEvent(
+        event_type="text",
+        line_user_id="U_alice",
+        reply_token="rt",
+        text="/help",
+        webhook_event_id="01EVENT",
+    )
+    stub.events_to_return = [event]
     await _post_webhook(client)
-    stub.replies.clear()
-
-    stub.events_to_return = [_text_event("/invite", user_id="U_f")]
     await _post_webhook(client)
-
-    reply = stub.replies[0]["text"]
-    assert reply.count("/link ") == 1
-    assert "line-" in reply  # 自動生成 household_id
+    assert len(stub.replies) == 1
 
 
-async def test_unlink_removes_link(client, stub):
-    stub.events_to_return = [_text_event("hi", user_id="U_g")]
+async def test_one_failing_event_does_not_stop_the_next(client, stub, monkeypatch):
+    from routes import line as line_route
+
+    original = line_route.handle_event
+
+    async def fail_first(ev, deps):
+        if ev.text == "boom":
+            raise RuntimeError("kaboom")
+        await original(ev, deps)
+
+    monkeypatch.setattr(line_route, "handle_event", fail_first)
+    stub.events_to_return = [_text_event("boom"), _text_event("/help")]
     await _post_webhook(client)
-    stub.replies.clear()
+    assert stub.replies[0]["text"] == line_route.ERROR_REPLY
+    assert "/whoami" in stub.replies[1]["text"]
 
-    stub.events_to_return = [_text_event("/unlink", user_id="U_g")]
-    await _post_webhook(client)
-    assert "連携を解除しました" in stub.replies[0]["text"]
 
-    # /whoami は連携必須なので hint が返る
-    stub.replies.clear()
-    stub.events_to_return = [_text_event("/whoami", user_id="U_g")]
-    await _post_webhook(client)
-    assert "連携されていません" in stub.replies[0]["text"]
+async def test_failed_error_reply_is_not_raised(client, stub, monkeypatch):
+    from routes import line as line_route
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(line_route, "handle_event", boom)
+    monkeypatch.setattr(stub, "reply_text", boom)
+    stub.events_to_return = [_text_event("/help")]
+    assert (await _post_webhook(client))["accepted"] == 1
+
+
+async def test_oversized_body_is_rejected_before_parsing(client, stub):
+    from routes.line import MAX_BODY_BYTES
+
+    stub.events_to_return = [_text_event("/help")]
+    r = await client.post(
+        "/api/line/webhook",
+        content=b"x" * (MAX_BODY_BYTES + 1),
+        headers={"X-Line-Signature": "stub"},
+    )
+    assert r.status_code == 413
+    assert stub.replies == []
+
+
+async def test_logs_do_not_contain_text_or_user_id(client, stub, monkeypatch, caplog):
+    from routes import line as line_route
+
+    async def boom(ev, deps):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(line_route, "handle_event", boom)
+    stub.events_to_return = [
+        _text_event("給料は秘密です"),
+        _text_event("給料は秘密です", user_id="U_stranger"),
+    ]
+    with caplog.at_level("DEBUG"):
+        await _post_webhook(client)
+    assert "handler failed" in caplog.text
+    assert "not allowed" in caplog.text
+    for secret in ("給料は秘密です", "U_alice", "U_stranger"):
+        assert secret not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -322,8 +352,8 @@ async def test_unlink_removes_link(client, stub):
 # ---------------------------------------------------------------------------
 
 
-async def _create_linked_user_with_scenarios(client, stub, *, n: int = 2) -> list[int]:
-    """test-household にシナリオを n 件作成し、U_sc を /link する。シナリオ ID のリストを返す。"""
+async def _create_scenarios(client, *, n: int = 2) -> list[int]:
+    """test-household にシナリオを n 件作成する。シナリオ ID のリストを返す。"""
     ids: list[int] = []
     for i in range(n):
         r = await client.post(
@@ -338,27 +368,23 @@ async def _create_linked_user_with_scenarios(client, stub, *, n: int = 2) -> lis
         )
         assert r.status_code == 201
         ids.append(r.json()["id"])
-
-    stub.events_to_return = [_text_event("/link test-household", user_id="U_sc")]
-    await _post_webhook(client)
-    stub.replies.clear()
     return ids
 
 
 async def test_scenarios_empty_when_household_has_none(client, stub):
-    stub.events_to_return = [_text_event("hi", user_id="U_sc")]
+    stub.events_to_return = [_text_event("hi", user_id="U_alice")]
     await _post_webhook(client)
     stub.replies.clear()
 
-    stub.events_to_return = [_text_event("/scenarios", user_id="U_sc")]
+    stub.events_to_return = [_text_event("/scenarios", user_id="U_alice")]
     await _post_webhook(client)
     assert "シナリオがまだ" in stub.replies[0]["text"]
 
 
 async def test_scenarios_lists_ids_and_names(client, stub):
-    ids = await _create_linked_user_with_scenarios(client, stub, n=2)
+    ids = await _create_scenarios(client, n=2)
 
-    stub.events_to_return = [_text_event("/scenarios", user_id="U_sc")]
+    stub.events_to_return = [_text_event("/scenarios", user_id="U_alice")]
     await _post_webhook(client)
     reply = stub.replies[0]["text"]
     assert f"{ids[0]}: S0" in reply
@@ -366,9 +392,9 @@ async def test_scenarios_lists_ids_and_names(client, stub):
 
 
 async def test_summarize_invokes_llm_and_replies_narrative(client, stub):
-    ids = await _create_linked_user_with_scenarios(client, stub, n=1)
+    ids = await _create_scenarios(client, n=1)
 
-    stub.events_to_return = [_text_event(f"/summarize {ids[0]}", user_id="U_sc")]
+    stub.events_to_return = [_text_event(f"/summarize {ids[0]}", user_id="U_alice")]
     await _post_webhook(client)
     reply = stub.replies[0]["text"]
     # MockLLMClient は「【モック要約】」を含む文字列を返す
@@ -376,30 +402,30 @@ async def test_summarize_invokes_llm_and_replies_narrative(client, stub):
 
 
 async def test_summarize_rejects_non_numeric(client, stub):
-    await _create_linked_user_with_scenarios(client, stub, n=1)
-    stub.events_to_return = [_text_event("/summarize abc", user_id="U_sc")]
+    await _create_scenarios(client, n=1)
+    stub.events_to_return = [_text_event("/summarize abc", user_id="U_alice")]
     await _post_webhook(client)
     assert "使い方" in stub.replies[0]["text"]
 
 
 async def test_summarize_missing_scenario_returns_error(client, stub):
-    await _create_linked_user_with_scenarios(client, stub, n=1)
-    stub.events_to_return = [_text_event("/summarize 99999", user_id="U_sc")]
+    await _create_scenarios(client, n=1)
+    stub.events_to_return = [_text_event("/summarize 99999", user_id="U_alice")]
     await _post_webhook(client)
     assert "エラー" in stub.replies[0]["text"]
 
 
 async def test_compare_requires_at_least_two_ids(client, stub):
-    await _create_linked_user_with_scenarios(client, stub, n=2)
-    stub.events_to_return = [_text_event("/compare 1", user_id="U_sc")]
+    await _create_scenarios(client, n=2)
+    stub.events_to_return = [_text_event("/compare 1", user_id="U_alice")]
     await _post_webhook(client)
     assert "使い方" in stub.replies[0]["text"]
 
 
 async def test_compare_two_scenarios_returns_narrative(client, stub):
-    ids = await _create_linked_user_with_scenarios(client, stub, n=2)
+    ids = await _create_scenarios(client, n=2)
     stub.events_to_return = [
-        _text_event(f"/compare {ids[0]} {ids[1]}", user_id="U_sc")
+        _text_event(f"/compare {ids[0]} {ids[1]}", user_id="U_alice")
     ]
     await _post_webhook(client)
     assert "モック要約" in stub.replies[0]["text"]
@@ -411,21 +437,21 @@ async def test_compare_two_scenarios_returns_narrative(client, stub):
 
 
 async def test_unknown_slash_command_when_linked_shows_hint(client, stub):
-    stub.events_to_return = [_text_event("hi", user_id="U_x")]
+    stub.events_to_return = [_text_event("hi", user_id="U_alice")]
     await _post_webhook(client)
     stub.replies.clear()
 
-    stub.events_to_return = [_text_event("/foo bar", user_id="U_x")]
+    stub.events_to_return = [_text_event("/foo bar", user_id="U_alice")]
     await _post_webhook(client)
     assert "認識できない" in stub.replies[0]["text"]
 
 
 async def test_plain_text_when_linked_shows_hint(client, stub):
-    stub.events_to_return = [_text_event("hi", user_id="U_y")]
+    stub.events_to_return = [_text_event("hi", user_id="U_alice")]
     await _post_webhook(client)
     stub.replies.clear()
 
-    stub.events_to_return = [_text_event("adhoc talk", user_id="U_y")]
+    stub.events_to_return = [_text_event("adhoc talk", user_id="U_alice")]
     await _post_webhook(client)
     assert "認識できない" in stub.replies[0]["text"]
 
@@ -435,30 +461,24 @@ async def test_plain_text_when_linked_shows_hint(client, stub):
 # ---------------------------------------------------------------------------
 
 
-async def test_file_rejected_when_not_linked(client, stub):
-    stub.events_to_return = [_file_event(user_id="U_nl")]
-    await _post_webhook(client)
-    assert "世帯連携が必要" in stub.replies[0]["text"]
-
-
 async def test_file_too_large_rejected(client, stub):
     # 自動連携
-    stub.events_to_return = [_text_event("hi", user_id="U_big")]
+    stub.events_to_return = [_text_event("hi", user_id="U_alice")]
     await _post_webhook(client)
     stub.replies.clear()
 
-    stub.events_to_return = [_file_event(user_id="U_big", file_size=10 * 1024 * 1024)]
+    stub.events_to_return = [_file_event(user_id="U_alice", file_size=10 * 1024 * 1024)]
     await _post_webhook(client)
     assert "大きすぎます" in stub.replies[0]["text"]
 
 
 async def test_file_with_invalid_csv_returns_error(client, stub):
-    stub.events_to_return = [_text_event("hi", user_id="U_bad")]
+    stub.events_to_return = [_text_event("hi", user_id="U_alice")]
     await _post_webhook(client)
     stub.replies.clear()
 
     stub.file_content = b"not a valid csv, missing columns"
-    stub.events_to_return = [_file_event(user_id="U_bad", file_size=30)]
+    stub.events_to_return = [_file_event(user_id="U_alice", file_size=30)]
     await _post_webhook(client)
     assert "CSV の解析に失敗" in stub.replies[0]["text"]
 
@@ -466,26 +486,10 @@ async def test_file_with_invalid_csv_returns_error(client, stub):
 async def test_file_with_valid_csv_imports_transactions(client, stub):
     from tests.fixtures.build_sample_csv import build_csv
 
-    # 事前に test-household にリンクさせる (auto-link で生成 ID を使うよりテスト可読性が高い)
-    r = await client.post(
-        "/api/scenarios",
-        json={
-            "name": "Base",
-            "description": "",
-            "primary_salary": "6000000",
-            "start_year": 2026,
-            "horizon_years": 30,
-        },
-    )
-    assert r.status_code == 201
-
-    stub.events_to_return = [_text_event("/link test-household", user_id="U_csv")]
-    await _post_webhook(client)
-    stub.replies.clear()
-
+    # 最初のメッセージがファイルでも取り込める
     csv_bytes = build_csv()
     stub.file_content = csv_bytes
-    stub.events_to_return = [_file_event(user_id="U_csv", file_size=len(csv_bytes))]
+    stub.events_to_return = [_file_event(user_id="U_alice", file_size=len(csv_bytes))]
     await _post_webhook(client)
 
     reply = stub.replies[0]["text"]
@@ -514,9 +518,9 @@ async def test_file_with_valid_csv_imports_transactions(client, stub):
 
 
 async def test_scenarios_sends_flex_carousel(client, stub):
-    ids = await _create_linked_user_with_scenarios(client, stub, n=2)
+    ids = await _create_scenarios(client, n=2)
 
-    stub.events_to_return = [_text_event("/scenarios", user_id="U_sc")]
+    stub.events_to_return = [_text_event("/scenarios", user_id="U_alice")]
     await _post_webhook(client)
 
     reply = stub.replies[0]
@@ -536,9 +540,9 @@ async def test_scenarios_sends_flex_carousel(client, stub):
 
 
 async def test_summarize_sends_flex_bubble_with_title(client, stub):
-    ids = await _create_linked_user_with_scenarios(client, stub, n=1)
+    ids = await _create_scenarios(client, n=1)
 
-    stub.events_to_return = [_text_event(f"/summarize {ids[0]}", user_id="U_sc")]
+    stub.events_to_return = [_text_event(f"/summarize {ids[0]}", user_id="U_alice")]
     await _post_webhook(client)
 
     reply = stub.replies[0]
@@ -552,10 +556,10 @@ async def test_summarize_sends_flex_bubble_with_title(client, stub):
 
 
 async def test_compare_sends_flex_bubble_with_comparison_title(client, stub):
-    ids = await _create_linked_user_with_scenarios(client, stub, n=2)
+    ids = await _create_scenarios(client, n=2)
 
     stub.events_to_return = [
-        _text_event(f"/compare {ids[0]} {ids[1]}", user_id="U_sc")
+        _text_event(f"/compare {ids[0]} {ids[1]}", user_id="U_alice")
     ]
     await _post_webhook(client)
 
@@ -568,10 +572,10 @@ async def test_compare_sends_flex_bubble_with_comparison_title(client, stub):
 
 async def test_flex_failure_falls_back_to_text(client, stub):
     """reply_flex が例外を吐いたら reply_text にフォールバックする。"""
-    ids = await _create_linked_user_with_scenarios(client, stub, n=2)
+    ids = await _create_scenarios(client, n=2)
     stub.fail_flex = True
 
-    stub.events_to_return = [_text_event("/scenarios", user_id="U_sc")]
+    stub.events_to_return = [_text_event("/scenarios", user_id="U_alice")]
     await _post_webhook(client)
     reply = stub.replies[0]
     assert reply["type"] == "text"
@@ -642,3 +646,42 @@ async def test_real_sdk_parse_events_verifies_signature():
             line_client.parse_events(body=body, signature="wrongsig")
     finally:
         await line_client.close()
+
+
+async def test_real_sdk_ignores_group_messages():
+    from services.line_client import LineBotSdkClient
+
+    def message(source: dict, event_id: str) -> dict:
+        return {
+            "type": "message",
+            "mode": "active",
+            "timestamp": 1,
+            "source": source,
+            "webhookEventId": event_id,
+            "deliveryContext": {"isRedelivery": False},
+            "replyToken": "rt",
+            "message": {"type": "text", "id": "1", "text": "hi", "quoteToken": "q"},
+        }
+
+    body = json.dumps(
+        {
+            "destination": "U_bot",
+            "events": [
+                message({"type": "user", "userId": "U_alice"}, "E1"),
+                message({"type": "group", "groupId": "G", "userId": "U_alice"}, "E2"),
+                message({"type": "room", "roomId": "R", "userId": "U_alice"}, "E3"),
+            ],
+        }
+    ).encode()
+    signature = base64.b64encode(
+        hmac.new(b"testsecret", body, hashlib.sha256).digest()
+    ).decode()
+
+    line_client = LineBotSdkClient(
+        channel_secret="testsecret", channel_access_token="dummy"
+    )
+    try:
+        events = line_client.parse_events(body=body, signature=signature)
+    finally:
+        await line_client.close()
+    assert [e.webhook_event_id for e in events] == ["E1"]

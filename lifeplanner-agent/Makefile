@@ -1,7 +1,10 @@
 .PHONY: install sync run test lint format check clean help
+.PHONY: local-up local-up-private local-down local-logs local-ps local-config backup-now offsite offsite-install offsite-uninstall local-data-dir
 
 PYTHON ?= uv run
 APP_PORT ?= 8001
+LOCAL_DATA_DIR = $(or $(LIFEPLANNER_LOCAL_DATA_DIR),data/local)
+COMPOSE = HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose -f docker-compose.local.yml
 
 help:
 	@echo "Targets:"
@@ -13,6 +16,13 @@ help:
 	@echo "  format    - ruff format + fix"
 	@echo "  check     - lint + tests"
 	@echo "  clean     - remove caches"
+	@echo ""
+	@echo "Mac mini での常駐 (PROPOSAL-0022):"
+	@echo "  local-up          backend + Funnel (LINE から届く) で起動"
+	@echo "  local-up-private  backend のみで起動 (Funnel なし)"
+	@echo "  local-down / local-logs / local-ps / local-config"
+	@echo "  backup-now        今日のバックアップを今すぐ作る (data/local/backup/)"
+	@echo "  offsite           外部 SSD にコピー (LIFEPLANNER_OFFSITE_DIR=...)。offsite-install で毎日 4:50 に"
 
 install:
 	uv sync
@@ -37,3 +47,39 @@ check: lint test
 
 clean:
 	rm -rf .pytest_cache .ruff_cache .mypy_cache **/__pycache__
+
+# 家計データと秘密情報を、本人だけが読めるようにする
+local-data-dir:
+	@mkdir -p "$(LOCAL_DATA_DIR)" && chmod 700 "$(LOCAL_DATA_DIR)"
+	@for f in config/local.env config/tailscale.env; do if [ -f "$$f" ]; then chmod 600 "$$f"; fi; done
+
+local-up: local-data-dir
+	$(COMPOSE) --profile public up -d --build
+
+local-up-private: local-data-dir
+	$(COMPOSE) up -d --build backend
+
+local-down:
+	$(COMPOSE) --profile public down
+
+local-logs:
+	$(COMPOSE) --profile public logs -f --tail=100
+
+local-ps:
+	$(COMPOSE) --profile public ps
+
+# 中身 (秘密情報) は出さず、形だけを確かめる
+local-config:
+	$(COMPOSE) --profile public config --quiet
+
+backup-now:
+	$(COMPOSE) exec backend python -m services.backup
+
+offsite:
+	scripts/offsite_backup.sh copy
+
+offsite-install:
+	scripts/offsite_backup.sh install
+
+offsite-uninstall:
+	scripts/offsite_backup.sh uninstall

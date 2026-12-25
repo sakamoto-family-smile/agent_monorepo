@@ -196,6 +196,7 @@ User ──< HouseholdMember >── Household
 | `life_events` | シナリオ内のライフイベント | `event_type` (E01-E12), `start_year`, `params` (JSON) |
 | `simulation_results` | 年次シミュレーション結果 | `metrics` (JSON、`expense_breakdown` / `event_breakdown` 含む、PR #103) |
 | `line_user_links` | LINE userId と household_id の紐付け | 1 LINE ユーザー → 1 世帯 |
+| `processed_events` | 処理済みの Webhook イベントの ID (再送を捨てる) | 古いものは定期的に消す |
 | `audit_logs` | 監査ログ | `actor_id`, `action`, `target`, `timestamp` |
 
 詳細 DDL は `infra/migrations/` (Alembic) を参照。
@@ -490,7 +491,7 @@ lifeplanner-agent/
 ### 9.2 認証・認可
 
 - **Web UI**: Firebase Auth (LINE/Google/Email)、`X-Household-ID` ヘッダで世帯指定
-- **LINE Bot**: webhook 署名検証 (LINE channel secret)、世帯自動連携 (初回 LINE userId → household_id 紐付け)
+- **LINE Bot**: webhook 署名検証 (LINE channel secret)、許可リスト (`ALLOWED_LINE_USER_IDS`) の人だけに答え、全員を共有の 1 世帯 (`LINE_HOUSEHOLD_ID`) に紐付ける (PROPOSAL-0022)
 - **LIFF**: ID トークン検証 (`aud` = LINE Login Channel ID)
 - **DEV モード**: `DEV_HOUSEHOLD_ID` を fallback として使用 (本番は disable)
 
