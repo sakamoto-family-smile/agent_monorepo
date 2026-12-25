@@ -101,6 +101,12 @@ class Settings:
     # Healthchecks.io などの ping URL。空なら ping しない
     healthcheck_ping_url: str = os.getenv("HEALTHCHECK_PING_URL", "").strip()
 
+    # ── CSV の取り込み (PROPOSAL-0022) ──
+    # true なら <DATA_DIR>/inbox/ に置いた CSV を 1 分ごとに取り込む
+    inbox_enabled: bool = os.getenv("INBOX_ENABLED", "false").lower() == "true"
+    # 最後の取り込みからこの日数たったら、LINE で 1 回だけ知らせる。0 なら知らせない
+    stale_notice_days: int = _int_env("STALE_NOTICE_DAYS", 35, 0, 365)
+
     # ── 分析基盤 (analytics-platform) 連携 ──
     analytics_enabled: bool = os.getenv("ANALYTICS_ENABLED", "true").lower() == "true"
     analytics_data_dir: str = os.getenv("ANALYTICS_DATA_DIR", "./data/analytics")

@@ -96,7 +96,7 @@ make check        # lint + test
 # MF CSV アップロード
 curl -X POST http://127.0.0.1:8001/api/upload \
   -H "X-Household-ID: dev-household-00000000" \
-  -F "file=@data/mf_csv/収入・支出詳細_2026-04.csv"
+  -F "file=@data/mf_csv/収入・支出詳細_2026-04-01_2026-04-30.csv"
 
 # 期間サマリ (start / end は YYYY-MM-DD、省略時は当月)
 curl "http://127.0.0.1:8001/api/summary?start=2026-04-01&end=2026-04-30" \
@@ -150,6 +150,8 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `BACKUP_ENABLED` | `false` | `true` で SQLite の日次バックアップを作る |
 | `BACKUP_HOUR` / `BACKUP_KEEP` | `3` / `14` | バックアップの時刻 (時) / 残す世代数 |
 | `BACKUP_DIR` | `<DATA_DIR>/backup` | バックアップの置き場所 |
+| `INBOX_ENABLED` | `false` | `true` で `<DATA_DIR>/inbox` に置いた CSV を 1 分ごとに取り込む |
+| `STALE_NOTICE_DAYS` | `35` | 取り込みがこの日数無いと LINE で一度だけ知らせる (`0` で知らせない) |
 | `HEALTHCHECK_PING_URL` | - | Healthchecks.io などの ping URL (任意) |
 | `LIFF_ID` | - | LIFF アプリ ID (`12345-abcdefg` 形式)。未設定なら `/liff/link.html` と `/api/line/liff-login` が 503 |
 | `LINE_LOGIN_CHANNEL_ID` | - | LINE Login チャネル ID (ID トークンの `aud` 検証用)。`/api/line/liff-login` 必須 |
@@ -189,7 +191,8 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `/summary [今月\|先月\|今年\|YYYY-MM YYYY-MM]` | 月次サマリ (Phase 4 / PR 2) |
 | `/networth [YYYY-MM-DD]` | 純資産 + 種別別内訳 (Phase 4 / PR 2) |
 | `/anomalies [YYYY-MM]` | 3σ 異常検知 (Phase 4 / PR 2) |
-| CSV ファイル送信 | 世帯に取り込み (MF ME CSV, 5MB まで) |
+| CSV ファイル送信 | 世帯に取り込み (MF ME CSV, 5MB まで)。ファイル名は変えずに送る (§0.11) |
+| `取り込み 確定` | 取り消しが多くて止めた取り込みを反映 |
 
 `/summarize` と `/compare` は、LLM の鍵を設定していないと模擬の文章を返す。
 
@@ -234,7 +237,7 @@ Mac mini の常駐 (§0.11) では要らない。許可リストの人は最初�
 
 ### Phase 3b 未対応 (Phase 4 予定)
 
-- push 通知 / リマインダー (月次 CSV 取込忘れ・ライフイベント接近)
+- ライフイベント接近のリマインダー
 - Flex Message のインタラクティブコンポーネント (datetime picker, postback 等)
 - LIFF からの CSV アップロード UI (現状は LINE のファイル添付のみ)
 
@@ -251,7 +254,7 @@ Mac mini の常駐 (§0.11) では要らない。許可リストの人は最初�
 | `business_event` (action=`scenario_created`) | `POST /api/scenarios` 成功時 | `name` / `has_description` |
 | `business_event` (action=`scenario_simulated`) | `POST /api/scenarios/{id}/simulate` 成功時 | `horizon_years` / `total_net_worth_end` / `total_take_home` |
 | `business_event` (action=`chat_completed`) | `POST /api/chat` 成功時 | `intent` / `scenario_count` / `narrative_chars` / `had_question` |
-| `business_event` (action=`csv_imported`) | `POST /api/upload` 成功時 | `encoding` / `imported` / `inserted` / `updated` / `skipped_*` |
+| `business_event` (action=`csv_imported`) | CSV の取り込み時 (API・LINE・inbox・確定) | `source` / `status` / `imported` / `inserted` / `updated` / `removed` |
 | `business_event` (action=`webhook_processed`) | `POST /api/line/webhook` 完了時 | `received` / `handled` / `duplicate` / `failed` |
 | `business_event` (action=`liff_login`) | `POST /api/line/liff-login` 成功時 | `already_linked` |
 | `security_event` (check_type=`line_allowlist:*`) | 許可リストに無い人からの Webhook・LIFF ログイン | `action_taken`=`blocked`、`user_id` は userId のハッシュ |
@@ -364,12 +367,25 @@ make local-up            # Funnel も起動
 |---|---|
 | 停止 / ログ / 状態 | `make local-down` / `make local-logs` / `make local-ps` |
 | CSV を手元から取り込む | `curl -X POST http://127.0.0.1:8004/api/upload -H "X-Household-ID: family" -F "file=@<CSV>"` |
+| CSV を置いて取り込む | `data/local/inbox/` に CSV を置く (1〜2 分で取り込み、結果を LINE で知らせる) |
 | 今すぐバックアップ | `make backup-now` (→ `data/local/backup/`) |
 | 外部 SSD へ毎日写す | `LIFEPLANNER_OFFSITE_DIR=/Volumes/<SSD>/lifeplanner make offsite-install` |
 
 - 手元から API を使うときは `X-Household-ID` に `LINE_HOUSEHOLD_ID` と同じ値 (既定 `family`) を付ける。付けないと別の世帯を見る。
 - `lifeplanner.db` は起動中にホストから直接開かない。中を見るときはバックアップを開く。
 - 戻すとき: `make local-down` → 今の `lifeplanner.db` と、あれば `-wal` / `-shm` を退避 → バックアップを `data/local/lifeplanner.db` に置く → `make local-up`。
+
+### CSV の取り込み
+
+ME の「収入・支出詳細」の CSV を、**ファイル名を変えずに** LINE で送るか、`data/local/inbox/` に置く。同じ月を何度取り込んでもよい。
+
+- 振替・計算対象外も含めて全行を保存し、集計のときに除く。ME で後から直した明細も、取り込み直せば反映される。
+- ファイル名の期間 (`_2026-04-01_2026-04-30`) の中で、CSV から消えた明細は取り消す (DB には印を付けて残す)。
+  期間がわからない名前のときと、読めない行があるときは、追加と更新だけ行う。
+- 取り消しが 5 件を超え、かつその期間の 20% を超えるときと、明細が 1 件も無い CSV で取り消しが出るときは、反映せずに止める。正しければ LINE で「取り込み 確定」と送る。
+  正しくなければ、その期間の CSV を取り直して送る (止めていた方は捨てる)。
+- 原本は `data/local/archive/` に残す。inbox のファイルは取り込めたら消し、読めなかったら `inbox/failed/` に移す。
+- 35 日取り込みが無いと、LINE で一度だけ知らせる。
 
 ---
 

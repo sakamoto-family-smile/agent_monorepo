@@ -50,7 +50,7 @@ clean:
 
 # 家計データと秘密情報を、本人だけが読めるようにする
 local-data-dir:
-	@mkdir -p "$(LOCAL_DATA_DIR)" && chmod 700 "$(LOCAL_DATA_DIR)"
+	@mkdir -p "$(LOCAL_DATA_DIR)/inbox" && chmod 700 "$(LOCAL_DATA_DIR)"
 	@for f in config/local.env config/tailscale.env; do if [ -f "$$f" ]; then chmod 600 "$$f"; fi; done
 
 local-up: local-data-dir

@@ -11,13 +11,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from agents.csv_importer import parse_bytes
 from agents.orchestrator import run_chat
 from models.db import LineUserLink
-from repositories.household import ensure_household
 from repositories.scenario import get_scenario_for_household, list_scenarios
-from repositories.transaction import upsert_transactions
 from services.anomalies import detect_anomalies
+from services.import_service import MAX_CSV_BYTES, confirm_held, import_csv
+from services.import_text import format_outcome, is_confirm_text
 from services.line_access import ensure_shared_link
 from services.line_client import (
     LineBotClient,
@@ -65,7 +64,8 @@ HELP_TEXT = (
     "/compare <id1> <id2> [...] — シナリオ比較 (最大5件)\n"
     "\n"
     "■ 取り込み\n"
-    "CSV を送ると家計データとして取り込みます"
+    "CSV を送ると家計データとして取り込みます\n"
+    "取り込み 確定 — 止めている取り込みを反映する"
 )
 
 UNKNOWN_COMMAND_HINT = (
@@ -140,6 +140,10 @@ async def _handle_text(event: LineTextEvent, deps: HandlerDeps) -> None:
 
     if raw.startswith("/"):
         await _dispatch_command(raw, link, event, deps)
+        return
+
+    if is_confirm_text(raw):
+        await _confirm_import(event, link, deps)
         return
 
     # コマンドではない自然文
@@ -463,13 +467,11 @@ async def _cmd_anomalies(
 # ファイルイベント (CSV 取込)
 # ---------------------------------------------------------------------------
 
-_MAX_LINE_FILE_BYTES = 5 * 1024 * 1024  # 5MB (/api/upload と揃える)
-
 
 async def _handle_file(event: LineFileEvent, deps: HandlerDeps) -> None:
     link, _ = await ensure_shared_link(deps.session, event.line_user_id)
 
-    if event.file_size > _MAX_LINE_FILE_BYTES:
+    if event.file_size > MAX_CSV_BYTES:
         await deps.line_client.reply_text(
             reply_token=event.reply_token,
             text=f"ファイルが大きすぎます ({event.file_size} bytes)。5MB 以下にしてください。",
@@ -479,25 +481,24 @@ async def _handle_file(event: LineFileEvent, deps: HandlerDeps) -> None:
     content = await deps.line_client.get_message_content(message_id=event.message_id)
 
     try:
-        imported = parse_bytes(content, source_label=event.file_name)
-    except ValueError as e:
-        await deps.line_client.reply_text(
-            reply_token=event.reply_token,
-            text=f"CSV の解析に失敗しました: {e}",
+        outcome = await import_csv(
+            deps.session,
+            link.household_id,
+            content,
+            file_name=event.file_name,
+            source="line",
         )
-        return
+        text = format_outcome(outcome)
+    except ValueError as e:
+        text = f"CSV の解析に失敗しました: {e}"
+    await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
 
-    await ensure_household(deps.session, link.household_id, name=link.household_id)
-    upsert = await upsert_transactions(
-        deps.session, link.household_id, imported.transactions
-    )
-    await deps.session.commit()
 
-    await deps.line_client.reply_text(
-        reply_token=event.reply_token,
-        text=(
-            f"CSV 取り込み完了: {event.file_name}\n"
-            f"読み込み {imported.imported} 件 / 追加 {upsert.inserted} 件 / "
-            f"更新 {upsert.updated} 件 / 変更なし {upsert.unchanged} 件"
-        ),
-    )
+async def _confirm_import(event: LineTextEvent, link: LineUserLink, deps: HandlerDeps) -> None:
+    """保留している取り込みを反映する (「取り込み 確定」)。"""
+    try:
+        outcome = await confirm_held(deps.session, link.household_id)
+        text = format_outcome(outcome) if outcome else "確定待ちの取り込みはありません。"
+    except ValueError as e:
+        text = f"取り込みを確定できませんでした: {e}"
+    await deps.line_client.reply_text(reply_token=event.reply_token, text=text)

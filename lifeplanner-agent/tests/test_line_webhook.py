@@ -74,6 +74,9 @@ class StubLineBotClient:
             }
         )
 
+    async def push_text(self, *, line_user_id: str, text: str) -> None:
+        self.replies.append({"type": "push", "to": line_user_id, "text": text})
+
     async def get_message_content(self, *, message_id: str) -> bytes:
         return self.file_content
 
@@ -493,9 +496,8 @@ async def test_file_with_valid_csv_imports_transactions(client, stub):
     await _post_webhook(client)
 
     reply = stub.replies[0]["text"]
-    assert "CSV 取り込み完了" in reply
-    assert "読み込み 3 件" in reply
-    assert "追加 3 件" in reply
+    assert "取り込みました。新規 5・更新 0・取り消し 0" in reply
+    assert "期間がわからない" in reply  # mf.csv という名前なので
 
     # /api/transactions で確認 (レスポンスは envelope 形式)
     r = await client.get(
@@ -505,6 +507,40 @@ async def test_file_with_valid_csv_imports_transactions(client, stub):
     )
     assert r.status_code == 200
     assert len(r.json()["items"]) == 3
+
+
+async def test_confirm_without_held_import(client, stub):
+    stub.events_to_return = [_text_event("取り込み 確定")]
+    await _post_webhook(client)
+    assert "確定待ちの取り込みはありません" in stub.replies[0]["text"]
+
+
+async def test_held_import_is_applied_by_confirm_text(client, stub):
+    from tests.fixtures.build_sample_csv import build_csv
+
+    def rows(count: int) -> bytes:
+        return build_csv(
+            {"計算対象": "1", "日付": "2026/04/01", "内容": "店", "金額（円）": "-100",
+             "保有金融機関": "銀行", "大項目": "食費", "中項目": "食料品", "振替": "0",
+             "ID": f"id-{i}"}
+            for i in range(count)
+        )
+
+    name = "収入・支出詳細_2026-04-01_2026-04-30.csv"
+    for count in (10, 4):
+        stub.file_content = rows(count)
+        stub.events_to_return = [_file_event(file_name=name)]
+        await _post_webhook(client)
+    assert stub.replies[0]["text"] == (
+        "2026年4月分を取り込みました。新規 10・更新 0・取り消し 0"
+    )
+    assert "6 件が取り消されます" in stub.replies[1]["text"]
+
+    stub.events_to_return = [_text_event("取り込み　確定", user_id="U_bob")]
+    await _post_webhook(client)
+    assert stub.replies[2]["text"] == (
+        "2026年4月分を取り込みました。新規 0・更新 0・取り消し 6"
+    )
 
 
 # ---------------------------------------------------------------------------

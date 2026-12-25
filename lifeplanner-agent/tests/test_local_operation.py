@@ -107,6 +107,7 @@ def _scheduler(now: list[datetime], pings: Pings | None = None) -> Scheduler:
 
 @pytest.fixture
 def due_env(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(config.settings, "backup_enabled", True)
     monkeypatch.setattr(config.settings, "backup_hour", 3)
     monkeypatch.setattr(config.settings, "backup_dir", str(tmp_path / "backup"))
     return tmp_path / "backup"

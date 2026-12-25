@@ -19,16 +19,14 @@ data/mf_csv/
 
 ## エンコーディング
 
-- Shift-JIS（CP932）が既定。Python では `encoding="cp932"` で読み込む
-- UTF-8 で保存し直した場合も import 側で判定する想定
+Shift-JIS（CP932）が既定。UTF-8 で保存し直したものも取り込み側で判定する。
 
-## 取り込み（想定コマンド）
+## 取り込み
 
-Phase 1 以降で追加予定:
+ここは手元に CSV を置いておくだけの場所で、置いても取り込まれない。取り込み方は 3 つ（詳しくは [`../../README.md`](../../README.md) の §0.11）:
 
-```bash
-# ローカル動作確認用
-uv run python -m app.agents.csv_importer --path data/mf_csv/収入・支出詳細_*.csv
-```
+- LINE のトークに CSV を送る
+- Mac mini の `data/local/inbox/` に置く
+- `curl -X POST http://127.0.0.1:8004/api/upload -H "X-Household-ID: family" -F "file=@<CSV>"`
 
-本番環境では Web UI / LINE Bot からアップロードし、Cloud Storage 経由で処理する。
+**ファイル名は変えない。** 名前の期間（`_2026-04-01_2026-04-30`）を見て、ME で消した明細を取り消している。

@@ -27,6 +27,9 @@ def detect_encoding(data: bytes, *, sample_size: int = 8192) -> str:
       3. どれも失敗したら "utf-8"（呼び出し側で errors='replace' 等を想定）
     """
     sample = data[:sample_size]
+    if len(data) > sample_size:
+        # 文字の途中で切れると正しい候補まで失敗するので、行の終わりまでにする
+        sample = sample[: sample.rfind(b"\n") + 1] or sample
 
     for enc in _PREFERRED:
         try:

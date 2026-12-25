@@ -6,10 +6,10 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Response, status
-from models.db import Transaction
 from pydantic import BaseModel
+from repositories.import_batch import last_applied
 from services import backup, database
-from sqlalchemy import func, select
+from utils.time import as_utc
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +35,7 @@ def _last_backup_at() -> datetime | None:
 async def health(response: Response) -> HealthOut:
     try:
         async with database.session_scope() as session:
-            last_import_at = await session.scalar(
-                select(func.max(Transaction.updated_at))
-            )
+            last_import = await last_applied(session)
     except Exception:
         logger.exception("health check failed: db")
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -45,6 +43,6 @@ async def health(response: Response) -> HealthOut:
     return HealthOut(
         status="ok",
         db="ok",
-        last_import_at=last_import_at,
+        last_import_at=as_utc(last_import.created_at) if last_import else None,
         last_backup_at=_last_backup_at(),
     )

@@ -4,7 +4,8 @@
 #   LIFEPLANNER_OFFSITE_DIR=/Volumes/Backup/lifeplanner scripts/offsite_backup.sh            # 1 回コピー
 #   LIFEPLANNER_OFFSITE_DIR=... scripts/offsite_backup.sh install|uninstall|status           # launchd (毎日 4:50)
 #
-# コピーするのは data/local/backup/ (backend が 3 時に作る lifeplanner.db の .backup) だけ。
+# コピーするのは data/local/backup/ (backend が 3 時に作る lifeplanner.db の .backup) と
+# data/local/archive/ (取り込んだ CSV の原本。DB を作り直すときに使う) だけ。
 # 書き込み中の data/local/lifeplanner.db は開かない・コピーしない。
 # --delete は付けない (外部 SSD 側には古い世代も残る)。家計の明細なので、外部 SSD は暗号化しておくこと。
 set -euo pipefail
@@ -29,7 +30,11 @@ copy() {
   mkdir -p "$LIFEPLANNER_OFFSITE_DIR"
   [ -d "$DATA_DIR/backup" ] || { echo "$(date '+%F %T') $DATA_DIR/backup がありません" >&2; exit 1; }
   rsync "${flags[@]}" "$DATA_DIR/backup/" "$LIFEPLANNER_OFFSITE_DIR/backup/"
-  echo "$(date '+%F %T') copied backup/ to $LIFEPLANNER_OFFSITE_DIR${DRY_RUN:+ (dry-run)}"
+  # 一度も取り込んでいなければ archive/ はまだ無い
+  if [ -d "$DATA_DIR/archive" ]; then
+    rsync "${flags[@]}" "$DATA_DIR/archive/" "$LIFEPLANNER_OFFSITE_DIR/archive/"
+  fi
+  echo "$(date '+%F %T') copied backup/ and archive/ to $LIFEPLANNER_OFFSITE_DIR${DRY_RUN:+ (dry-run)}"
 }
 
 case "${1:-copy}" in

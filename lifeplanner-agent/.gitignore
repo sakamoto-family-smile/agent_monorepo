@@ -5,6 +5,8 @@ data/mf_csv/*
 
 # DB / ローカル永続ストア
 data/local/
+data/inbox/
+data/archive/
 data/*.db
 data/*.sqlite*
 tmp/
