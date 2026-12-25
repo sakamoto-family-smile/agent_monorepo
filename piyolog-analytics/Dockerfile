@@ -59,6 +59,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---------------------------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
 
+# ベースイメージ同梱の pip 25.0.1 に脆弱性 (CVE-2026-13346) があるため上げる。
+# アプリは /app/.venv で動き pip は使わないが、イメージ検査で毎回出るので残さない
+RUN pip install --no-cache-dir --root-user-action=ignore --upgrade "pip>=26.2"
+
 # tini: PID 1 として SIGTERM を child に伝搬する (Cloud Run の graceful shutdown)
 # fonts-noto-cjk: matplotlib で日本語ラベルを描画する (Phase 1.5 グラフ機能)。
 # fonts-noto-color-emoji: Phase 2 リッチメニューで色付き絵文字を描画 (Pillow)。
