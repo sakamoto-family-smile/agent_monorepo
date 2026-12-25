@@ -77,6 +77,10 @@ class Transaction(Base):
     memo: Mapped[str | None] = mapped_column(String(500), nullable=True)
     is_transfer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_target: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # 最後にこの行を変えた取り込み (import_batches.id)。SQLite の列追加に合わせて外部キーは付けない
+    import_batch_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # ME から消えた時刻。値があれば集計にも一覧にも出さない
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -86,6 +90,38 @@ class Transaction(Base):
     )
 
     household: Mapped[Household] = relationship(back_populates="transactions", lazy="noload")
+
+
+class ImportBatch(Base):
+    """CSV の取り込み 1 回分。原本は data/archive/<archive_name> にある。"""
+
+    __tablename__ = "import_batches"
+    __table_args__ = (
+        Index("ix_import_batches_household_status", "household_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    household_id: Mapped[str] = mapped_column(
+        ForeignKey("households.id", ondelete="CASCADE"), nullable=False
+    )
+    # applied (反映済み) / held (確定待ち) / discarded (確定されず、同じ期間の別の取り込みが来た)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    archive_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # ファイル名から読めた期間。わからなければ空
+    period_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    period_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    inserted_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    removed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # この取り込みのあと、取り込み忘れを知らせた時刻 (1 回だけ知らせるため)
+    stale_notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class HouseholdMember(Base):

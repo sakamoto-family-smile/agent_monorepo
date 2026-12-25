@@ -7,7 +7,7 @@
 | **Created** | 2026-12-24 |
 | **Updated** | 2026-12-25 |
 | **Target** | lifeplanner-agent（主）+ llm-client + llm-gateway |
-| **Related PRs** | #332 (設計), #333 (PR1) |
+| **Related PRs** | #332 (設計), #333 (PR1), #335 (PR2) |
 | **Supersedes** | — |
 | **Superseded by** | — |
 
@@ -158,7 +158,7 @@ lifeplanner-agent にある。足りないのは次の 4 つ。
 
 | テーブル | 主な列 | 用途 |
 |---|---|---|
-| `import_batches`（新規） | id, file_sha256, period_from, period_to, row_count, 新規/更新/取り消しの件数, status, created_at | いつ・どの期間を取り込んだか。「データは◯日まで」と「未取り込み」の判定に使う |
+| `import_batches`（新規） | id, file_sha256, archive_name, period_from, period_to, row_count, 新規/更新/取り消しの件数, status（applied / held / discarded）, stale_notified_at, created_at | いつ・どの期間を取り込んだか。「データは◯日まで」と「未取り込み」の判定に使う |
 | `transactions`（列を追加） | import_batch_id, removed_at | どの取り込みで入ったか。ME から消えた行は物理削除せず `removed_at` を入れる |
 | `asset_history`（新規・PR5） | date, asset_type, amount | 資産の推移。列は CSV の実物を見て確定 |
 | `conversations` / `conversation_messages`（新規） | user_id, role, content, tool_name, created_at | 続きの質問のため。直近 10 往復・30 分まで使い、30 日で消す |
@@ -177,10 +177,10 @@ lifeplanner-agent にある。足りないのは次の 4 つ。
 #### 4.4.1 取り込み（`services/import_service.py` 新規、`csv_importer.py` 変更）
 
 1. 受け口は LINE のファイル（既存）と `data/inbox/`（1 分ごとに確認し、サイズが変わらなくなったら読む）。どちらも同じ関数を通す。
-2. 同じ sha256 のファイルは何もせず「取り込み済み」と返す。
-3. 期間はファイル名から取り、中の日付と矛盾しないか確かめる。期間がわからないときは追加・更新だけ行い、取り消しはしない。
+2. 期間が重なる最後の取り込みと同じ sha256 なら、何もせず「取り込み済み」と返す（ME で直して元に戻すと、前と同じ中身を取り込み直す必要があるため、過去のすべてとは比べない）。
+3. 期間はファイル名から取り、中の日付と矛盾しないか確かめる。期間がわからないときは追加・更新だけ行い、取り消しはしない。読めない行があるときも同じ。
 4. 1 つのトランザクションで、追加・更新・取り消し（期間内で CSV に無い行）を行う。
-5. 取り消しが期間内の 20% かつ 5 件を超えるときは反映せず、LINE で「取り込み 確定」を求める（途中で切れた CSV や、別のファイルの取り違え対策）。
+5. 取り消しが期間内の 20% かつ 5 件を超えるとき（明細が 1 件も無い CSV なら 1 件でも）は反映せず、LINE で「取り込み 確定」を求める（途中で切れた CSV や、別のファイルの取り違え対策）。確定の前に同じ期間の新しい CSV が来たら、止めていた方は捨てる。
 6. ME の ID が空の行は、`日付 + 内容 + 金額 + 口座 + 同じ内容の中での順番` のハッシュを代わりに使う（今は取り込むたびに増える）。
 
 #### 4.4.2 集計の道具（`services/analyst/tools.py` 新規）
@@ -324,3 +324,4 @@ PR3 までで今回の要望を満たす。PR4 以降は、使ってみて必要
 | 2026-12-24 | Draft | 初稿 |
 | 2026-12-25 | In Review | 前提（プレミアム会員・アカウント 1 つ・LLM に送る範囲・拡張の方針）を確定し、複数アカウント用の列を外した |
 | 2026-12-25 | Accepted → Implementing | PR #332 で設計を確定。PR1（Mac mini での常駐・許可リスト・Webhook の即時応答）を実装 |
+| 2026-12-25 | Implementing | PR1 をマージ。PR2（全行の保存・期間ごとの突き合わせ・inbox・原本の保管・取り込み忘れの通知）を実装。重複の判定は「過去のすべて」ではなく「期間が重なる最後の取り込み」と比べる形にした（4.4.1） |

@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from models.db import Transaction
+from repositories.transaction import counted_conditions
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,11 +78,9 @@ async def compute_expense_baseline(
         )
         .where(
             and_(
-                Transaction.household_id == household_id,
+                *counted_conditions(household_id),
                 Transaction.date >= period_start,
                 Transaction.date <= period_end,
-                Transaction.is_transfer == False,  # noqa: E712
-                Transaction.is_target == True,  # noqa: E712
                 Transaction.expense_type != "income",
             )
         )

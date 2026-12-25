@@ -17,6 +17,7 @@ from sqlalchemy import String as SaString
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.db import Transaction
+from repositories.transaction import counted_conditions
 
 
 @dataclass(frozen=True)
@@ -78,9 +79,7 @@ async def compute_summary(
     top_categories: int = 10,
 ) -> Summary:
     conditions = and_(
-        Transaction.household_id == household_id,
-        Transaction.is_transfer == False,  # noqa: E712
-        Transaction.is_target == True,     # noqa: E712
+        *counted_conditions(household_id),
         Transaction.date >= start,
         Transaction.date <= end,
     )

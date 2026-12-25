@@ -14,6 +14,7 @@ from instrumentation import (
 )
 from services.database import close_db, init_db, init_engine
 from services.host_guard import HostGuardMiddleware
+from services.inbox import inbox_dir
 from services.migrate import upgrade_sqlite
 from services.scheduler import Scheduler
 
@@ -28,6 +29,8 @@ _IS_LOCAL = settings.app_env == "local"
 def _ensure_data_dirs() -> None:
     for dir_path in (settings.data_dir, settings.mf_csv_dir):
         Path(dir_path).mkdir(parents=True, exist_ok=True)
+    if settings.inbox_enabled:
+        inbox_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
 def _warn_if_nobody_allowed() -> None:
@@ -37,8 +40,8 @@ def _warn_if_nobody_allowed() -> None:
 
 @asynccontextmanager
 async def _scheduler() -> AsyncIterator[None]:
-    """BACKUP_ENABLED のときだけ、日次バックアップなどの定期処理を裏で動かす。"""
-    if not settings.backup_enabled:
+    """BACKUP_ENABLED か INBOX_ENABLED のときだけ、定期処理を裏で動かす。"""
+    if not (settings.backup_enabled or settings.inbox_enabled):
         yield
         return
     stop = asyncio.Event()

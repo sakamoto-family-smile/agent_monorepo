@@ -1,9 +1,11 @@
-"""定期処理 (API のプロセスの中で 1 分おきに見る)。BACKUP_ENABLED=true のときだけ動かす。
+"""定期処理 (API のプロセスの中で 1 分おきに見る)。BACKUP_ENABLED か INBOX_ENABLED のとき動かす。
 
-- 毎日 BACKUP_HOUR (既定 3 時) 以降に、その日のバックアップがまだなければ作り、
+- INBOX_ENABLED なら inbox/ に置かれた CSV を取り込む (services/inbox.py)
+- 取り込みがしばらく無ければ、LINE で 1 回だけ知らせる (services/stale_notice.py)
+- BACKUP_ENABLED なら、毎日 BACKUP_HOUR (既定 3 時) 以降に、その日のバックアップがまだなければ作り、
   古い処理済みイベントを消す。Mac mini が止まっていて過ぎた分は、起動後すぐに作る
 - HEALTHCHECK_PING_URL があれば 5 分おきに ping する (止まったら Healthchecks.io から知らせが来る)。
-  バックアップに失敗したら /fail に ping する
+  バックアップや inbox の確認に失敗したら /fail に ping する
 """
 
 from __future__ import annotations
@@ -11,19 +13,22 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
 import config
 import httpx
 from repositories.processed_event import purge_processed_events
-from services import backup, database
+from services import backup, database, stale_notice
+from services.inbox import InboxWatcher
 
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 60
 PING_INTERVAL = timedelta(minutes=5)
 PING_TIMEOUT = 10.0
+# 夜中に通知を鳴らさない
+STALE_CHECK_HOUR = 9
 # LINE の再送はこれよりずっと早く終わる
 PROCESSED_EVENT_RETENTION = timedelta(days=7)
 
@@ -39,9 +44,15 @@ class Scheduler:
     last_ping: datetime | None = None
     last_done: date | None = None
     last_ok: bool = True
+    inbox: InboxWatcher = field(default_factory=InboxWatcher)
+    last_stale_check: date | None = None
 
     def _is_due(self, now: datetime) -> bool:
-        return now.hour >= config.settings.backup_hour and self.last_done != now.date()
+        return (
+            config.settings.backup_enabled
+            and now.hour >= config.settings.backup_hour
+            and self.last_done != now.date()
+        )
 
     @staticmethod
     def _has_backup(day: date) -> bool:
@@ -65,9 +76,30 @@ class Scheduler:
         self.last_done = now.date()
         return True
 
+    async def _check_inbox(self) -> bool:
+        if not config.settings.inbox_enabled:
+            return True
+        try:
+            return await self.inbox.scan()
+        except Exception:  # 知らせて、次の tick でやり直す
+            logger.exception("inbox check failed")
+            return False
+
+    async def _notice_if_stale(self, now: datetime) -> None:
+        """1 日 1 回、昼間に確かめる。送れなくても翌日にまた試す。"""
+        if now.hour < STALE_CHECK_HOUR or self.last_stale_check == now.date():
+            return
+        self.last_stale_check = now.date()
+        try:
+            await stale_notice.notice_if_stale(now)
+        except Exception:
+            logger.exception("stale notice failed")
+
     async def tick(self) -> None:
         now = self.clock()
-        ok = await self._maintain_if_due(now)
+        maintained = await self._maintain_if_due(now)
+        ok = await self._check_inbox() and maintained
+        await self._notice_if_stale(now)
         # 失敗したとき・失敗から戻ったときは、5 分を待たずに知らせる
         changed = ok != self.last_ok
         self.last_ok = ok

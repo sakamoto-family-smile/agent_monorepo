@@ -10,12 +10,30 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from itertools import batched
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.db import Transaction
 from models.transaction import Transaction as DomainTransaction
+
+
+# SQLite の 1 文あたりの変数の上限に当たらない数
+_ID_CHUNK = 500
+
+
+def counted_conditions(household_id: str) -> tuple[ColumnElement[bool], ...]:
+    """集計に入れる取引の条件。合計を出すクエリはすべてこれを使う。
+
+    計算対象で、振替でなく、ME から消えていないもの。
+    """
+    return (
+        Transaction.household_id == household_id,
+        Transaction.is_transfer.is_(False),
+        Transaction.is_target.is_(True),
+        Transaction.removed_at.is_(None),
+    )
 
 
 @dataclass(frozen=True)
@@ -64,19 +82,20 @@ async def upsert_transactions(
     session: AsyncSession,
     household_id: str,
     transactions: list[DomainTransaction],
+    *,
+    import_batch_id: int | None = None,
 ) -> UpsertResult:
     """
     Transaction を (household_id, source_id) キーで UPSERT する。
-    source_id が空のレコードは skip されずに毎回 INSERT される（望ましくないが、
-    MF CSV は通常 ID 列を持つのでこのケースはまれ）。
+    取り消し済み (removed_at あり) の行がまた現れたら、元に戻して「更新」と数える。
+    import_batch_id は、中身が変わった行にだけ付ける。
     """
     if not transactions:
         return UpsertResult(0, 0, 0)
 
     # source_id リストで既存レコードを一括取得
-    source_ids = [t.source_id for t in transactions if t.source_id]
     existing_map: dict[str, Transaction] = {}
-    if source_ids:
+    for source_ids in batched((t.source_id for t in transactions), _ID_CHUNK):
         result = await session.execute(
             select(Transaction).where(
                 and_(
@@ -85,30 +104,47 @@ async def upsert_transactions(
                 )
             )
         )
-        existing_map = {row.source_id: row for row in result.scalars()}
+        existing_map |= {row.source_id: row for row in result.scalars()}
 
     inserted = updated = unchanged = 0
 
     for tx in transactions:
         data = _domain_to_orm_kwargs(household_id, tx)
-        existing = existing_map.get(tx.source_id) if tx.source_id else None
+        existing = existing_map.get(tx.source_id)
 
         if existing is None:
-            session.add(Transaction(**data))
+            session.add(Transaction(**data, import_batch_id=import_batch_id))
             inserted += 1
             continue
 
-        if _fields_differ(existing, data):
+        if existing.removed_at is not None or _fields_differ(existing, data):
             for key, value in data.items():
                 if key in ("household_id", "source_id"):
                     continue
                 setattr(existing, key, value)
+            existing.removed_at = None
+            existing.import_batch_id = import_batch_id
             updated += 1
         else:
             unchanged += 1
 
     await session.flush()
     return UpsertResult(inserted=inserted, updated=updated, unchanged=unchanged)
+
+
+async def active_in_period(
+    session: AsyncSession, household_id: str, start: date, end: date
+) -> list[Transaction]:
+    """期間内の、取り消していない取引 (振替・計算対象外も含む)。"""
+    result = await session.scalars(
+        select(Transaction).where(
+            Transaction.household_id == household_id,
+            Transaction.removed_at.is_(None),
+            Transaction.date >= start,
+            Transaction.date <= end,
+        )
+    )
+    return list(result)
 
 
 async def list_transactions(
@@ -122,8 +158,11 @@ async def list_transactions(
     exclude_transfers: bool = True,
     exclude_non_target: bool = True,
 ) -> tuple[list[Transaction], int]:
-    """取引の一覧取得。戻り値は (rows, total_count)。"""
-    conditions = [Transaction.household_id == household_id]
+    """取引の一覧取得。戻り値は (rows, total_count)。取り消し済みは常に除く。"""
+    conditions = [
+        Transaction.household_id == household_id,
+        Transaction.removed_at.is_(None),
+    ]
     if start is not None:
         conditions.append(Transaction.date >= start)
     if end is not None:

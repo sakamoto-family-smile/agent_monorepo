@@ -65,6 +65,8 @@ class LineBotClient(Protocol):
         self, *, reply_token: str, alt_text: str, contents: dict
     ) -> None: ...
 
+    async def push_text(self, *, line_user_id: str, text: str) -> None: ...
+
     async def get_message_content(self, *, message_id: str) -> bytes: ...
 
     async def close(self) -> None: ...
@@ -82,6 +84,11 @@ class InvalidSignatureError(Exception):
 # ---------------------------------------------------------------------------
 # 実装: line-bot-sdk v3 ラッパー
 # ---------------------------------------------------------------------------
+
+
+def _trim(text: str) -> str:
+    """LINE の文字数上限 (5000) を超えると API エラーになるため念のため切り詰める。"""
+    return text if len(text) <= 4900 else text[:4900] + "\n…（以下省略）"
 
 
 class LineBotSdkClient:
@@ -160,12 +167,10 @@ class LineBotSdkClient:
             # push API 相当に切り替える余地はあるが、MVP は reply のみ
             logger.warning("reply_text called without reply_token; skipping")
             return
-        # LINE の文字数上限 (5000) を超えると API エラーになるため念のため切り詰め
-        trimmed = text if len(text) <= 4900 else text[:4900] + "\n…（以下省略）"
         await self._messaging.reply_message(
             ReplyMessageRequest(
                 reply_token=reply_token,
-                messages=[TextMessage(text=trimmed)],
+                messages=[TextMessage(text=_trim(text))],
             )
         )
 
@@ -189,6 +194,13 @@ class LineBotSdkClient:
                 reply_token=reply_token,
                 messages=[FlexMessage(alt_text=safe_alt, contents=container)],
             )
+        )
+
+    async def push_text(self, *, line_user_id: str, text: str) -> None:
+        from linebot.v3.messaging import PushMessageRequest, TextMessage
+
+        await self._messaging.push_message(
+            PushMessageRequest(to=line_user_id, messages=[TextMessage(text=_trim(text))])
         )
 
     async def get_message_content(self, *, message_id: str) -> bytes:

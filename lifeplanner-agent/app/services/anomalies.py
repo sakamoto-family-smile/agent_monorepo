@@ -15,6 +15,7 @@ from datetime import date
 from decimal import Decimal
 
 from models.db import Transaction
+from repositories.transaction import counted_conditions
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,9 +69,7 @@ async def detect_anomalies(
         ym_expr = func.to_char(Transaction.date, "YYYY-MM")
 
     conditions = and_(
-        Transaction.household_id == household_id,
-        Transaction.is_transfer == False,  # noqa: E712
-        Transaction.is_target == True,     # noqa: E712
+        *counted_conditions(household_id),
         Transaction.amount < 0,
         Transaction.date >= history_start,
         Transaction.date < target_end,

@@ -14,7 +14,9 @@ Money Forward ME の CSV エクスポートをパースして Transaction のリ
 from __future__ import annotations
 
 import csv
+import hashlib
 import logging
+from collections import Counter
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
@@ -52,6 +54,19 @@ def _parse_bool_flag(raw: str) -> bool:
     return v == "1"
 
 
+def _source_id(row: dict[str, str], seen: Counter[tuple[str, ...]]) -> str:
+    """ME の ID。空の行は、取り込み直しても同じ値になるように中身から作る。"""
+    source_id = (row.get("ID") or "").strip()
+    if source_id:
+        return source_id
+    key = tuple(
+        (row.get(c) or "").strip() for c in ("日付", "内容", "金額（円）", "保有金融機関")
+    )
+    seen[key] += 1  # 同じ日に同じ店で同じ金額を払った行を区別する
+    raw = "\x1f".join((*key, str(seen[key])))
+    return "gen-" + hashlib.sha256(raw.encode()).hexdigest()
+
+
 def parse_bytes(
     raw: bytes,
     *,
@@ -68,14 +83,17 @@ def parse_bytes(
     """
     encoding = detect_encoding(raw)
     text = raw.decode(encoding, errors="replace")
-    return _parse_text(
-        text,
-        source_label=source_label,
-        encoding=encoding,
-        include_transfers=include_transfers,
-        include_excluded=include_excluded,
-        mapper=mapper or load_category_mapper(),
-    )
+    try:
+        return _parse_text(
+            text,
+            source_label=source_label,
+            encoding=encoding,
+            include_transfers=include_transfers,
+            include_excluded=include_excluded,
+            mapper=mapper or load_category_mapper(),
+        )
+    except csv.Error as e:
+        raise ValueError("CSV として読めません") from e
 
 
 def parse_file(
@@ -110,10 +128,8 @@ def _parse_text(
     header = reader.fieldnames or []
     missing = [c for c in _REQUIRED_COLUMNS if c not in header]
     if missing:
-        raise ValueError(
-            f"MF CSV header mismatch: missing columns {missing}. "
-            f"Got header={header}"
-        )
+        # 見出しの無い CSV では 1 行目が明細なので、実際の値は文に入れない
+        raise ValueError(f"MF CSV header mismatch: missing columns {missing}")
 
     transactions: list[Transaction] = []
     skipped_transfer = 0
@@ -121,13 +137,14 @@ def _parse_text(
     skipped_invalid = 0
     total_rows = 0
     seen_ids: set[str] = set()
+    seen_without_id: Counter[tuple[str, ...]] = Counter()
     duplicates_in_file = 0
 
     for row in reader:
         total_rows += 1
 
         try:
-            source_id = (row.get("ID") or "").strip()
+            source_id = _source_id(row, seen_without_id)
             is_transfer = _parse_bool_flag(row.get("振替", "0"))
             is_target = _parse_bool_flag(row.get("計算対象", "1"))
 
@@ -156,21 +173,21 @@ def _parse_text(
                 is_target=is_target,
             )
 
-            if source_id and source_id in seen_ids:
+            if source_id in seen_ids:
                 duplicates_in_file += 1
                 continue
-            if source_id:
-                seen_ids.add(source_id)
+            seen_ids.add(source_id)
 
             transactions.append(tx)
 
         except Exception as e:  # noqa: BLE001 — 行単位フェイルトレラント
             skipped_invalid += 1
+            # 例外の文には明細の値が入りうるので、種類だけを残す
             logger.warning(
                 "Skipping invalid MF row at line %d in %s: %s",
                 total_rows + 1,
                 source_label,
-                e,
+                type(e).__name__,
             )
 
     return ImportResult(

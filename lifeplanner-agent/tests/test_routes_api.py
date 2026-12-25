@@ -18,9 +18,10 @@ async def test_upload_endpoint_happy_path(client):
     body = resp.json()
     assert body["household_id"] == "test-household"
     assert body["total_rows"] == 5
-    assert body["imported"] == 3
-    assert body["skipped_transfer"] == 1
-    assert body["inserted"] == 3
+    # 振替と計算対象外も保存する (集計には入れない)
+    assert body["status"] == "applied"
+    assert body["imported"] == 5
+    assert body["inserted"] == 5
 
 
 @pytest.mark.asyncio
@@ -32,9 +33,9 @@ async def test_upload_is_idempotent(client):
     files = {"file": ("test.csv", csv_bytes, "text/csv")}
     r2 = (await client.post("/api/upload", files=files)).json()
 
-    assert r1["inserted"] == 3
+    assert r1["inserted"] == 5
+    assert r2["status"] == "duplicate"
     assert r2["inserted"] == 0
-    assert r2["unchanged"] == 3
 
 
 @pytest.mark.asyncio
