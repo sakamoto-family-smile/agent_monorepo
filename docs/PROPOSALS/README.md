@@ -85,6 +85,7 @@ docs/PROPOSALS/NNNN-short-kebab-title.md
 | [0019](0019-stock-paper-trading-sim.md) | stock-analysis-agent の判断に従った仮想売買のシミュレーターと、その結果のフィードバック | llm-gateway（llm-eval）+ stock-analysis-agent | Implementing |
 | [0020](0020-stock-multistage-screening.md) | 日本株 約 1000 銘柄からの多段の絞り込みと、分析する銘柄の自動の選定 | stock-analysis-agent + llm-gateway（llm-eval） | Implementing |
 | [0021](0021-couple-roster-bot.md) | 夫婦の名簿（名前・住所・間柄）を LINE で登録・検索し、スプレッドシートと読み書きする couple-roster-bot | couple-roster-bot (新規) | Implementing |
+| [0022](0022-household-finance-analyst.md) | マネーフォワードの家計データを LINE から自然文で分析する（lifeplanner-agent の拡張と Mac mini 常駐） | lifeplanner-agent + llm-client + llm-gateway | In Review |
 
 新しい提案を作るたびに上記表に 1 行追加する (forget-me-not)。
 
