@@ -47,13 +47,14 @@ cp ~/Downloads/収入・支出詳細_*.csv data/mf_csv/
 make run                 # → http://127.0.0.1:8001
 
 # または Docker Compose (ホットリロード付き)
-docker compose up --build    # → http://127.0.0.1:8001
+HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose up --build    # → http://127.0.0.1:8001
 
 # ヘルスチェック
 curl http://127.0.0.1:8001/health
-# → {"status":"ok","service":"lifeplanner-agent"}
+# → {"status":"ok","service":"lifeplanner-agent","db":"ok","last_import_at":null,"last_backup_at":null}
+#   DB に届かないときは 503
 
-# OpenAPI ドキュメント (Swagger UI)
+# OpenAPI ドキュメント (Swagger UI)。APP_ENV=local のときだけ
 open http://127.0.0.1:8001/docs
 ```
 
@@ -85,9 +86,9 @@ make check        # lint + test
 | `POST` | `/api/scenarios/{id}/simulate` | 30年プロジェクション実行 |
 | `POST` | `/api/scenarios/compare` | 複数シナリオの決定論的差分 |
 | `POST` | `/api/chat` | LLM アドバイザー（シナリオ要約・比較解説） |
-| `POST` | `/api/line/webhook` | **LINE Bot Webhook** (LINE Messaging API からのコールバック) |
+| `POST` | `/api/line/webhook` | **LINE Bot Webhook** (署名検証と許可リストの確認だけして 200 を返し、処理は後で行う) |
 | `GET` | `/liff/link.html` | **LIFF ページ** (LINE Login → ID トークンを POST) |
-| `POST` | `/api/line/liff-login` | LIFF から受けた ID トークンを検証して世帯連携 |
+| `POST` | `/api/line/liff-login` | LIFF から受けた ID トークンを検証して世帯連携 (許可リストの人だけ) |
 
 #### 使い方例
 
@@ -130,8 +131,9 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 
 | 変数 | 既定 | 用途 |
 |---|---|---|
-| `APP_ENV` | `local` | `local` 以外で SQLite 自動作成を無効化 |
+| `APP_ENV` | `local` | `local` では起動時にテーブルを自動作成。それ以外では SQLite に Alembic の migration を適用し、`/docs` を出さない |
 | `LOG_LEVEL` | `info` | ログレベル |
+| `ALLOWED_HOSTS` | (空) | Webhook 以外の API を開く Host の追加分 (カンマ区切り)。`localhost` と `127.0.0.1` は常に可、ほかは 403 |
 | `DB_URL` | `sqlite+aiosqlite:///data/lifeplanner.db` | DB 接続文字列 |
 | `MF_CSV_DIR` | `data/mf_csv` | CSV 配置先 (gitignore 済) |
 | `DEV_HOUSEHOLD_ID` | `dev-household-00000000` | 認証スタブ用フォールバック |
@@ -143,6 +145,12 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `GOOGLE_CLOUD_PROJECT` / `VERTEX_AI_LOCATION` | - / `us-east5` | `LLM_PROVIDER=vertex` で必須 |
 | `LINE_CHANNEL_SECRET` | - | LINE Bot 署名検証用チャネルシークレット (未設定なら `/api/line/webhook` が 503) |
 | `LINE_CHANNEL_ACCESS_TOKEN` | - | LINE Messaging API 呼出用トークン (同上、Rich menu セットアップにも利用) |
+| `ALLOWED_LINE_USER_IDS` | (空) | LINE で使ってよい人。`<userId>:<表示名>` をカンマ区切り。**空なら誰にも答えない** |
+| `LINE_HOUSEHOLD_ID` | `family` | 許可した人が共有する世帯の ID |
+| `BACKUP_ENABLED` | `false` | `true` で SQLite の日次バックアップを作る |
+| `BACKUP_HOUR` / `BACKUP_KEEP` | `3` / `14` | バックアップの時刻 (時) / 残す世代数 |
+| `BACKUP_DIR` | `<DATA_DIR>/backup` | バックアップの置き場所 |
+| `HEALTHCHECK_PING_URL` | - | Healthchecks.io などの ping URL (任意) |
 | `LIFF_ID` | - | LIFF アプリ ID (`12345-abcdefg` 形式)。未設定なら `/liff/link.html` と `/api/line/liff-login` が 503 |
 | `LINE_LOGIN_CHANNEL_ID` | - | LINE Login チャネル ID (ID トークンの `aud` 検証用)。`/api/line/liff-login` 必須 |
 | `ANALYTICS_ENABLED` | `true` | `false` で analytics-platform への送信を無効化 (NoOpSink) |
@@ -166,16 +174,15 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 2. `.env` に上記 2 つを設定してアプリを起動
 3. ローカルで動作確認する場合は ngrok 等で公開 URL を作り、
    `https://<public>/api/line/webhook` を LINE Webhook URL に登録
-4. 友だち追加後に bot に何か送ると世帯が自動作成され、以降は下記コマンドが利用可能
+4. `ALLOWED_LINE_USER_IDS` に使う人の userId を入れる (LINE Developers → チャネル基本設定 →「あなたのユーザーID」)
+
+許可リストの人は全員、`LINE_HOUSEHOLD_ID` の 1 世帯を共有する。リストに無い人と、グループ・ルームでの発言には何も答えない。
 
 | コマンド | 動作 |
 |---|---|
-| (任意テキスト) | 初回は世帯自動作成、以降は `/help` を案内 |
+| (任意テキスト) | `/help` を案内 |
 | `/help` | コマンド一覧 |
 | `/whoami` | 連携状態と世帯 ID を表示 |
-| `/invite` | 配偶者共有用の `/link <世帯ID>` コマンドを出力 |
-| `/link <世帯ID>` | 既存世帯へ参加 |
-| `/unlink` | 連携解除 |
 | `/scenarios` | シナリオ一覧 |
 | `/summarize <id>` | 単一シナリオの LLM 要約 |
 | `/compare <id1> <id2> [...]` | シナリオ比較 (最大5件) |
@@ -184,18 +191,23 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `/anomalies [YYYY-MM]` | 3σ 異常検知 (Phase 4 / PR 2) |
 | CSV ファイル送信 | 世帯に取り込み (MF ME CSV, 5MB まで) |
 
+`/summarize` と `/compare` は、LLM の鍵を設定していないと模擬の文章を返す。
+
 ### 0.8 LIFF セットアップ (Phase 3b.2)
+
+Mac mini の常駐 (§0.11) では要らない。許可リストの人は最初のメッセージで紐付き、LIFF のページは外に公開していない。
 
 1. **LINE Developers** で LIFF アプリを作成:
    - Scope: `profile` + `openid` (ID トークン取得に openid が必須)
    - Endpoint URL: `https://<public-host>/liff/link.html`
    - `LIFF ID` を `.env` の `LIFF_ID` に設定
+   - `<public-host>` を `.env` の `ALLOWED_HOSTS` に追加 (入れないと 403)
 2. **LINE Login チャネル** の Channel ID を `.env` の `LINE_LOGIN_CHANNEL_ID` に設定 (ID トークンの `aud` クレーム検証に使用)
 3. LIFF URL (`https://liff.line.me/<LIFF_ID>`) をユーザーに配布するか、Rich menu の「連携」ボタンに紐付ける
 4. ユーザーが LIFF を開くと:
    - `liff.login()` でログイン (未ログイン時のみ)
    - `liff.getIDToken()` で ID トークン取得
-   - `POST /api/line/liff-login` に送信 → 自動で世帯作成 or 指定世帯へ紐付け
+   - `POST /api/line/liff-login` に送信 → 許可リストの人だけ共有の世帯へ紐付け (それ以外は 403)
    - 以降は LINE Webhook 経由でコマンドが利用可能
 
 ### 0.9 Flex Message / Rich menu
@@ -240,8 +252,9 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `business_event` (action=`scenario_simulated`) | `POST /api/scenarios/{id}/simulate` 成功時 | `horizon_years` / `total_net_worth_end` / `total_take_home` |
 | `business_event` (action=`chat_completed`) | `POST /api/chat` 成功時 | `intent` / `scenario_count` / `narrative_chars` / `had_question` |
 | `business_event` (action=`csv_imported`) | `POST /api/upload` 成功時 | `encoding` / `imported` / `inserted` / `updated` / `skipped_*` |
-| `business_event` (action=`webhook_processed`) | `POST /api/line/webhook` 完了時 | `received` / `handled` / `failed` |
-| `business_event` (action=`liff_login`) | `POST /api/line/liff-login` 成功時 | `created` / `already_linked` |
+| `business_event` (action=`webhook_processed`) | `POST /api/line/webhook` 完了時 | `received` / `handled` / `duplicate` / `failed` |
+| `business_event` (action=`liff_login`) | `POST /api/line/liff-login` 成功時 | `already_linked` |
+| `security_event` (check_type=`line_allowlist:*`) | 許可リストに無い人からの Webhook・LIFF ログイン | `action_taken`=`blocked`、`user_id` は userId のハッシュ |
 | `llm_call` | `AnthropicLLMClient.complete` / `VertexAnthropicLLMClient.complete` ごと | `llm_provider` / `llm_model` / `input_tokens` / `output_tokens` / `cache_read_tokens` / `latency_ms` |
 | `error_event` | route 内バリデーション失敗 / LINE handler 例外時 | `error_type` / `error_message` / `error_category` |
 
@@ -329,6 +342,37 @@ PASS: 主要 4 アクション (...) 確認
 
 ---
 
+## 0.11 Mac mini での常駐 (PROPOSAL-0022)
+
+`docker-compose.local.yml` で動かす。DB は SQLite (`data/local/lifeplanner.db`)、外からは Tailscale Funnel で
+`/api/line/webhook` だけが届く。家計の API は認証を持たないので、`127.0.0.1:8004` にしか出さず、Host が
+`localhost` / `127.0.0.1` 以外のリクエストも断る (ブラウザ経由で読まれるのを防ぐ)。
+
+```bash
+cp config/local.env.example config/local.env            # LINE の値と許可リスト
+cp config/tailscale.env.example config/tailscale.env    # Tailscale の auth key (手順はファイルの中)
+
+make local-up-private    # まず手元だけで起動
+curl http://127.0.0.1:8004/health
+make local-up            # Funnel も起動
+```
+
+起動したら、LINE Developers の Webhook URL に `https://lifeplanner.<tailnet>.ts.net/api/line/webhook` を登録して「検証」を押し、
+「Webhook の利用」をオンにする。LINE 公式アカウント側の応答メッセージはオフにする。
+
+| 操作 | コマンド |
+|---|---|
+| 停止 / ログ / 状態 | `make local-down` / `make local-logs` / `make local-ps` |
+| CSV を手元から取り込む | `curl -X POST http://127.0.0.1:8004/api/upload -H "X-Household-ID: family" -F "file=@<CSV>"` |
+| 今すぐバックアップ | `make backup-now` (→ `data/local/backup/`) |
+| 外部 SSD へ毎日写す | `LIFEPLANNER_OFFSITE_DIR=/Volumes/<SSD>/lifeplanner make offsite-install` |
+
+- 手元から API を使うときは `X-Household-ID` に `LINE_HOUSEHOLD_ID` と同じ値 (既定 `family`) を付ける。付けないと別の世帯を見る。
+- `lifeplanner.db` は起動中にホストから直接開かない。中を見るときはバックアップを開く。
+- 戻すとき: `make local-down` → 今の `lifeplanner.db` と、あれば `-wal` / `-shm` を退避 → バックアップを `data/local/lifeplanner.db` に置く → `make local-up`。
+
+---
+
 ## 1. 関連ドキュメント
 
 このエージェントの設計や進行中の Phase 4 ロードマップは別ファイルに分離している:
@@ -337,6 +381,7 @@ PASS: 主要 4 アクション (...) 確認
 - [`docs/LINE_ROADMAP.md`](docs/LINE_ROADMAP.md) — Phase 4 の LINE 拡充 (PR 単位の中粒度ロードマップ)
 - [`../docs/PROPOSALS/`](../docs/PROPOSALS/) — モノレポ共通の機能個別 ADR
   - [`0001-lifeplanner-cashflow-breakdown.md`](../docs/PROPOSALS/0001-lifeplanner-cashflow-breakdown.md) — PR #103 のバックエンド粒度向上
+  - [`0022-household-finance-analyst.md`](../docs/PROPOSALS/0022-household-finance-analyst.md) — Mac mini での常駐と、LINE からの自然文の分析
 - [モノレポ全体の設計テンプレート](../docs/) — `SYSTEM_DESIGN_TEMPLATE.md` / `README_TEMPLATE.md` / `PROPOSALS/TEMPLATE.md`
 
 ## 2. 免責

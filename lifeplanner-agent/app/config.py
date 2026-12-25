@@ -4,9 +4,50 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+_LINE_USER_ID_LENGTH = 33
+
+
+class ConfigError(ValueError):
+    """環境変数の形が正しくない。"""
+
+
+def parse_allowed_line_users(raw: str) -> dict[str, str]:
+    """`<userId>:夫,<userId>:妻` → {userId: 表示名}。表示名を省くと userId の末尾 4 文字にする。"""
+    users: dict[str, str] = {}
+    for item in raw.split(","):
+        user_id, _, label = item.strip().partition(":")
+        user_id = user_id.strip()
+        if not user_id:
+            continue
+        if not user_id.startswith("U") or len(user_id) != _LINE_USER_ID_LENGTH:
+            raise ConfigError("ALLOWED_LINE_USER_IDS の userId は U で始まる 33 文字です")
+        users[user_id] = label.strip() or f"…{user_id[-4:]}"
+    return users
+
+
+def parse_allowed_hosts(raw: str) -> frozenset[str]:
+    """API を開く宛名。手元の 2 つは常に入れ、ALLOWED_HOSTS (カンマ区切り) の分を足す。"""
+    extra = {host.strip().lower() for host in raw.split(",") if host.strip()}
+    return frozenset({"localhost", "127.0.0.1"} | extra)
+
+
+def _int_env(name: str, default: int, low: int, high: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as e:
+        raise ConfigError(f"{name} は整数で指定してください") from e
+    if not low <= value <= high:
+        raise ConfigError(f"{name} は {low}〜{high} で指定してください")
+    return value
+
 
 class Settings:
     app_env: str = os.getenv("APP_ENV", "local")
+    # Webhook 以外の API を開く Host (services/host_guard.py)
+    allowed_hosts: frozenset[str] = parse_allowed_hosts(os.getenv("ALLOWED_HOSTS", ""))
     log_level: str = os.getenv("LOG_LEVEL", "info")
 
     data_dir: str = os.getenv("DATA_DIR", "data")
@@ -44,6 +85,21 @@ class Settings:
     # 未指定の場合 LIFF_CHANNEL_ID = LIFF_ID の prefix (hyphen 前) を使う慣習もあるが、
     # 明示できるように独立した env で受ける。
     line_login_channel_id: str = os.getenv("LINE_LOGIN_CHANNEL_ID", "")
+    # 使ってよい LINE userId → 表示名。空なら誰にも答えない (PROPOSAL-0022)
+    allowed_line_users: dict[str, str] = parse_allowed_line_users(
+        os.getenv("ALLOWED_LINE_USER_IDS", "")
+    )
+    # 許可した人が全員で共有する世帯の ID
+    line_household_id: str = os.getenv("LINE_HOUSEHOLD_ID", "").strip() or "family"
+
+    # ── 定期処理 (日次バックアップ・死活監視)。Mac mini の local.env でだけ true にする ──
+    backup_enabled: bool = os.getenv("BACKUP_ENABLED", "false").lower() == "true"
+    backup_hour: int = _int_env("BACKUP_HOUR", 3, 0, 23)
+    backup_keep: int = _int_env("BACKUP_KEEP", 14, 1, 365)
+    # 空なら DB と同じディレクトリの backup/
+    backup_dir: str = os.getenv("BACKUP_DIR", "")
+    # Healthchecks.io などの ping URL。空なら ping しない
+    healthcheck_ping_url: str = os.getenv("HEALTHCHECK_PING_URL", "").strip()
 
     # ── 分析基盤 (analytics-platform) 連携 ──
     analytics_enabled: bool = os.getenv("ANALYTICS_ENABLED", "true").lower() == "true"

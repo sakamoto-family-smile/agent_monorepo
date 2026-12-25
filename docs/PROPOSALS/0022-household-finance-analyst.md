@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | In Review |
+| **Status** | Implementing |
 | **Author** | @sakamoto-family-smile |
 | **Created** | 2026-12-24 |
 | **Updated** | 2026-12-25 |
@@ -323,3 +323,4 @@ PR3 までで今回の要望を満たす。PR4 以降は、使ってみて必要
 |---|---|---|
 | 2026-12-24 | Draft | 初稿 |
 | 2026-12-25 | In Review | 前提（プレミアム会員・アカウント 1 つ・LLM に送る範囲・拡張の方針）を確定し、複数アカウント用の列を外した |
+| 2026-12-25 | Accepted → Implementing | PR #332 で設計を確定。PR1（Mac mini での常駐・許可リスト・Webhook の即時応答）を実装 |

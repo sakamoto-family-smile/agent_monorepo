@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,9 +13,16 @@ from instrumentation import (
     start_upload_loop,
 )
 from services.database import close_db, init_db, init_engine
+from services.host_guard import HostGuardMiddleware
+from services.migrate import upgrade_sqlite
+from services.scheduler import Scheduler
 
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
+# httpx は INFO で URL を出す。死活監視の ping URL は秘密なので残さない
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+_IS_LOCAL = settings.app_env == "local"
 
 
 def _ensure_data_dirs() -> None:
@@ -21,19 +30,43 @@ def _ensure_data_dirs() -> None:
         Path(dir_path).mkdir(parents=True, exist_ok=True)
 
 
+def _warn_if_nobody_allowed() -> None:
+    if settings.line_channel_secret and not settings.allowed_line_users:
+        logger.warning("ALLOWED_LINE_USER_IDS is empty; LINE messages from everyone are ignored")
+
+
+@asynccontextmanager
+async def _scheduler() -> AsyncIterator[None]:
+    """BACKUP_ENABLED のときだけ、日次バックアップなどの定期処理を裏で動かす。"""
+    if not settings.backup_enabled:
+        yield
+        return
+    stop = asyncio.Event()
+    task = asyncio.create_task(Scheduler().run_forever(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await task
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _ensure_data_dirs()
-    init_engine()
+    _warn_if_nobody_allowed()
     # ローカル開発では SQLAlchemy metadata から直接テーブルを作成する。
-    # 本番 (Postgres) では Alembic migration を使う想定のため、非 local では作成しない。
-    if settings.app_env == "local":
+    # それ以外は Alembic を使う (SQLite の常駐では起動時に、Postgres ではデプロイの手順で)。
+    if not _IS_LOCAL:
+        await asyncio.to_thread(upgrade_sqlite, settings.db_url)
+    init_engine()
+    if _IS_LOCAL:
         await init_db()
     setup_observability()
     await start_upload_loop()
     logger.info("Lifeplanner Agent started (env=%s)", settings.app_env)
     try:
-        yield
+        async with _scheduler():
+            yield
     finally:
         await shutdown_observability()
         await close_db()
@@ -43,6 +76,9 @@ app = FastAPI(
     title="ライフプランナーエージェント API",
     version="0.1.0",
     lifespan=lifespan,
+    docs_url="/docs" if _IS_LOCAL else None,
+    redoc_url="/redoc" if _IS_LOCAL else None,
+    openapi_url="/openapi.json" if _IS_LOCAL else None,
 )
 
 app.add_middleware(
@@ -53,8 +89,12 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-Household-ID"],
 )
 
+# 最後に足したものが一番外側になる。ほかの処理より先に Host を確かめる
+app.add_middleware(HostGuardMiddleware, allowed_hosts=settings.allowed_hosts)
+
 from routes.anomalies import router as anomalies_router  # noqa: E402
 from routes.chat import router as chat_router  # noqa: E402
+from routes.health import router as health_router  # noqa: E402
 from routes.line import router as line_router  # noqa: E402
 from routes.line_liff import (  # noqa: E402
     liff_api_router,
@@ -80,8 +120,4 @@ app.include_router(chat_router)
 app.include_router(line_router)
 app.include_router(liff_page_router)
 app.include_router(liff_api_router)
-
-
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "lifeplanner-agent"}
+app.include_router(health_router)

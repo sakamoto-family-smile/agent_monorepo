@@ -1,0 +1,81 @@
+# lifeplanner-agent のローカル本番 (Mac mini 常駐) 用 compose (PROPOSAL-0022)。
+#
+#   make local-up           # backend + Funnel (LINE から届く) で起動
+#   make local-up-private   # backend のみ (Funnel なし。手元からの動作確認用)
+#   make local-down / local-logs / local-ps
+#
+# 事前準備: cp config/local.env.example config/local.env と config/tailscale.env.example config/tailscale.env
+#
+# - lifeplanner.db はホストの ${LIFEPLANNER_LOCAL_DATA_DIR:-./data/local} に置き、コンテナでは /data に見せる
+# - lifeplanner.db に書くのは backend の 1 プロセスだけ。ホストの macOS から直接開かない
+#   (日次のバックアップは backup/ に backend が作り、scripts/offsite_backup.sh が外部 SSD へ写す)
+# - 秘密情報はそれを使うサービスにだけ渡す (backend: local.env / tailscale: tailscale.env)
+
+name: lifeplanner-local
+
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: lifeplanner-agent/Dockerfile
+    image: lifeplanner-agent:local
+    env_file:
+      - path: config/local.env
+        required: true
+    environment:
+      APP_ENV: prod
+      TZ: Asia/Tokyo
+      DB_URL: sqlite+aiosqlite:////data/lifeplanner.db
+      DATA_DIR: /data
+      MF_CSV_DIR: /data/mf_csv
+      ANALYTICS_DATA_DIR: /data/analytics
+    # データの所有者と揃える (make が HOST_UID/HOST_GID を渡す)
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    # 手元からの確認用に localhost にだけ出す (LAN には出さない)。外部公開は tailscale が担う
+    ports:
+      - "127.0.0.1:${LIFEPLANNER_LOCAL_PORT:-8004}:8080"
+    volumes:
+      - ${LIFEPLANNER_LOCAL_DATA_DIR:-./data/local}:/data
+    mem_limit: 512m
+    restart: unless-stopped
+    # 応答のあとの処理 (LLM の呼び出しは最大 60 秒) が終わるのを待ってから止める
+    stop_grace_period: 90s
+    # 書けるのは /data と /tmp だけにし、権限も外す
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  # LINE の Webhook のパスだけを Tailscale Funnel で公開する (config/tailscale-serve.json)。
+  # 家計の API は認証を持たないので、ほかのパスは公開しないこと。
+  # 他のエージェントとは別のノード (別ホスト名) にする。profile `public` を付けたときだけ起動する
+  tailscale:
+    image: tailscale/tailscale:v1.90.6
+    profiles: ["public"]
+    hostname: ${TS_HOSTNAME:-lifeplanner}
+    env_file:
+      - path: config/tailscale.env
+        required: true
+    environment:
+      TS_HOSTNAME: ${TS_HOSTNAME:-lifeplanner}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+      TS_AUTH_ONCE: "true"
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - ./config/tailscale-serve.json:/config/serve.json:ro
+    mem_limit: 128m
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+volumes:
+  tailscale_state:

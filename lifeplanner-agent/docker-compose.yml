@@ -1,18 +1,19 @@
+# 開発用 (ホットリロード付き)。Mac mini の常駐は docker-compose.local.yml を使う
 services:
   app:
-    build: .
+    build:
+      context: ..
+      dockerfile: lifeplanner-agent/Dockerfile
+    image: lifeplanner-agent:dev
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8080"
     env_file:
       - .env
     environment:
       APP_ENV: local
       LOG_LEVEL: info
     volumes:
-      - ./app:/app/app
-      - ./data:/app/data
-    command: >
-      uv run uvicorn main:app
-      --host 0.0.0.0 --port 8000
-      --app-dir /app/app
-      --reload
+      - ./app:/app/lifeplanner-agent/app
+      - ./data:/app/lifeplanner-agent/data
+    command: uvicorn main:app --app-dir app --host 0.0.0.0 --port 8080 --reload

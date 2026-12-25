@@ -147,97 +147,42 @@ async def test_liff_login_returns_401_when_verifier_raises(client, monkeypatch):
         set_id_token_verifier(None)
 
 
-async def test_liff_login_auto_creates_household_when_no_param(liff_env):
+async def test_liff_login_links_to_shared_household(liff_env):
     c, verifier = liff_env
     r = await c.post("/api/line/liff-login", json={"id_token": "dummy-token-xxxxx"})
     assert r.status_code == 200
-    body = r.json()
-    assert body["line_user_id"] == "U_stub_line_user"
-    assert body["household_id"].startswith("line-")
-    assert body["created"] is True
-    assert body["already_linked"] is False
+    assert r.json() == {
+        "line_user_id": "U_stub_line_user",
+        "household_id": "test-household",
+        "already_linked": False,
+    }
     # verifier に正しい client_id が渡ったこと
     assert verifier.called_with["client_id"] == "1234567890"
 
 
-async def test_liff_login_links_to_existing_household_when_param_given(liff_env):
+async def test_liff_login_cannot_choose_household(liff_env):
     c, _ = liff_env
-    # test-household を `/api/scenarios` で作成
-    r = await c.post(
-        "/api/scenarios",
-        json={
-            "name": "Base",
-            "description": "",
-            "primary_salary": "6000000",
-            "start_year": 2026,
-            "horizon_years": 30,
-        },
-    )
-    assert r.status_code == 201
-
     r = await c.post(
         "/api/line/liff-login",
-        json={"id_token": "dummy-token-xxxxx", "household_id": "test-household"},
+        json={"id_token": "dummy-token-xxxxx", "household_id": "other-household"},
     )
     assert r.status_code == 200
-    body = r.json()
-    assert body["household_id"] == "test-household"
-    assert body["created"] is False
-    assert body["already_linked"] is False
+    assert r.json()["household_id"] == "test-household"
 
 
-async def test_liff_login_404_when_specified_household_missing(liff_env):
+async def test_liff_login_is_idempotent(liff_env):
     c, _ = liff_env
-    r = await c.post(
-        "/api/line/liff-login",
-        json={"id_token": "dummy-token-xxxxx", "household_id": "does-not-exist"},
-    )
-    assert r.status_code == 404
-
-
-async def test_liff_login_idempotent_when_same_household(liff_env):
-    c, _ = liff_env
-    # 一度目: 自動作成
+    await c.post("/api/line/liff-login", json={"id_token": "t" * 30})
     r = await c.post("/api/line/liff-login", json={"id_token": "t" * 30})
     assert r.status_code == 200
-    first_household = r.json()["household_id"]
+    assert r.json()["already_linked"] is True
 
-    # 二度目: 同じユーザで同じ呼出 → 既存の紐付けを返すだけ
+
+async def test_liff_login_403_when_not_allowed(liff_env):
+    c, verifier = liff_env
+    verifier.sub = "U_stranger"
     r = await c.post("/api/line/liff-login", json={"id_token": "t" * 30})
-    assert r.status_code == 200
-    body = r.json()
-    assert body["household_id"] == first_household
-    assert body["created"] is False
-    assert body["already_linked"] is True
-
-
-async def test_liff_login_409_when_already_linked_to_different_household(liff_env):
-    c, _ = liff_env
-
-    # 自動作成で一つ目の世帯に紐付け
-    r1 = await c.post("/api/line/liff-login", json={"id_token": "t" * 30})
-    assert r1.status_code == 200
-
-    # 別の世帯を用意 (API 経由)
-    r = await c.post(
-        "/api/scenarios",
-        headers={"X-Household-ID": "other-household"},
-        json={
-            "name": "Other",
-            "description": "",
-            "primary_salary": "6000000",
-            "start_year": 2026,
-            "horizon_years": 30,
-        },
-    )
-    assert r.status_code == 201
-
-    # 別世帯への post は 409
-    r2 = await c.post(
-        "/api/line/liff-login",
-        json={"id_token": "t" * 30, "household_id": "other-household"},
-    )
-    assert r2.status_code == 409
+    assert r.status_code == 403
 
 
 # ---------------------------------------------------------------------------

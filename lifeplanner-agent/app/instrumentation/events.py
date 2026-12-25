@@ -59,6 +59,7 @@ def emit_error(
     error: BaseException,
     category: str = "internal",
     is_retriable: bool = False,
+    include_message: bool = True,
     user_id: str | None = None,
     session_id: str | None = None,
     severity: str = "ERROR",
@@ -73,7 +74,7 @@ def emit_error(
             severity=severity,
             fields={
                 "error_type": type(error).__name__,
-                "error_message": str(error)[:1000],
+                "error_message": str(error)[:1000] if include_message else "",
                 "error_category": category,
                 "is_retriable": is_retriable,
             },

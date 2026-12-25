@@ -265,3 +265,38 @@ async def test_emit_error_writes_jsonl(monkeypatch, tmp_path: Path):
     assert obj["event_type"] == "error_event"
     assert obj["error_type"] == "ValueError"
     assert obj["error_category"] == "validation"
+
+
+async def test_denied_line_user_is_recorded_without_the_user_id(monkeypatch, tmp_path: Path):
+    from config import settings
+    from services.line_access import report_denied
+
+    monkeypatch.setattr(settings, "analytics_enabled", True)
+    monkeypatch.setattr(settings, "analytics_data_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "otel_exporter_otlp_endpoint", "")
+    instrumentation.setup_observability()
+
+    report_denied("U_stranger", check_type="webhook")
+    await instrumentation.get_analytics_logger().flush()
+
+    lines = [ln for p in tmp_path.rglob("*.jsonl") for ln in p.read_text().splitlines()]
+    assert len(lines) == 1
+    assert '"line_allowlist:webhook"' in lines[0]
+    assert "U_stranger" not in lines[0]
+
+
+async def test_emit_error_can_leave_out_the_message(monkeypatch, tmp_path: Path):
+    from config import settings
+    from instrumentation import emit_error
+
+    monkeypatch.setattr(settings, "analytics_enabled", True)
+    monkeypatch.setattr(settings, "analytics_data_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "otel_exporter_otlp_endpoint", "")
+    instrumentation.setup_observability()
+
+    emit_error(error=ValueError("スーパー 3,240円"), include_message=False)
+    await instrumentation.get_analytics_logger().flush()
+
+    text = "".join(p.read_text() for p in tmp_path.rglob("*.jsonl"))
+    assert '"ValueError"' in text
+    assert "3,240" not in text

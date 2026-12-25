@@ -4,7 +4,7 @@
   - `GET /liff/link.html` — LIFF ページ配信。フロントで `liff.getIDToken()` を呼び、
     `/api/line/liff-login` に POST する
   - `POST /api/line/liff-login` — ID トークンを LINE verify API で検証し、
-    LINE userId を世帯に紐付ける (未連携なら自動作成)
+    許可リストにある人の LINE userId を共有の世帯に紐付ける
 
 設計:
   - LIFF_ID / LINE_LOGIN_CHANNEL_ID 未設定時は 503
@@ -14,15 +14,13 @@
 from __future__ import annotations
 
 import logging
-import uuid
 
 from config import settings
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
-from repositories.household import ensure_household, get_household
-from repositories.line_link import create_link, get_link
 from services.database import get_session_dep
+from services.line_access import ensure_shared_link, is_allowed, report_denied
 from services.line_id_token import (
     IdTokenVerifier,
     IdTokenVerifierError,
@@ -82,21 +80,17 @@ def _liff_page_html(liff_id: str) -> str:
         status.innerHTML = '<span class="err">ID token が取得できませんでした。LIFF 設定で "profile" と "openid" スコープを有効にしてください。</span>';
         return;
       }}
-      const url = new URL(window.location.href);
-      const householdParam = url.searchParams.get("household_id") || null;
       const res = await fetch("/api/line/liff-login", {{
         method: "POST",
         headers: {{ "Content-Type": "application/json" }},
-        body: JSON.stringify({{ id_token: idToken, household_id: householdParam }}),
+        body: JSON.stringify({{ id_token: idToken }}),
       }});
       const data = await res.json();
       if (!res.ok) {{
         status.innerHTML = '<span class="err">連携に失敗しました: ' + (data.detail || res.status) + '</span>';
         return;
       }}
-      const msg = data.created
-        ? "新しい世帯を作成して連携しました"
-        : "既存の世帯に参加しました";
+      const msg = data.already_linked ? "連携済みです" : "連携しました";
       status.innerHTML = '<span class="ok">' + msg + '</span>: <code>' + data.household_id + '</code>';
     }} catch (err) {{
       status.innerHTML = '<span class="err">エラー: ' + err.message + '</span>';
@@ -125,20 +119,12 @@ async def liff_link_page() -> HTMLResponse:
 
 class LiffLoginIn(BaseModel):
     id_token: str = Field(..., min_length=10, max_length=4096)
-    # 任意: 既存の特定世帯に紐付けたい場合に指定する。
-    # 指定しなければ、未連携ユーザーには新規世帯を自動作成する。
-    household_id: str | None = Field(default=None, max_length=64)
 
 
 class LiffLoginOut(BaseModel):
     line_user_id: str
     household_id: str
-    created: bool  # True = 新規世帯作成 / False = 既存世帯への紐付け (または既に連携済)
-    already_linked: bool  # True = 既に同じ世帯に紐付いていた
-
-
-def _new_household_id() -> str:
-    return f"line-{uuid.uuid4().hex[:20]}"
+    already_linked: bool  # True = 既に紐付いていた
 
 
 @liff_api_router.post("/liff-login", response_model=LiffLoginOut)
@@ -176,76 +162,26 @@ async def liff_login(
             detail="ID token did not include a sub claim",
         )
 
+    if not is_allowed(line_user_id):
+        report_denied(line_user_id, check_type="liff_login")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This LINE user is not allowed",
+        )
+
     from instrumentation import emit_business
 
-    existing_link = await get_link(session, line_user_id)
-    if existing_link is not None:
-        # すでに紐付いている: 要求があってかつ異なる世帯なら 409、同じなら冪等に OK
-        if payload.household_id and payload.household_id != existing_link.household_id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"LINE user already linked to household {existing_link.household_id}"
-                ),
-            )
-        emit_business(
-            domain="line",
-            action="liff_login",
-            resource_type="household",
-            resource_id=existing_link.household_id,
-            attributes={"created": False, "already_linked": True},
-            user_id=existing_link.household_id,
-        )
-        return LiffLoginOut(
-            line_user_id=line_user_id,
-            household_id=existing_link.household_id,
-            created=False,
-            already_linked=True,
-        )
-
-    if payload.household_id:
-        # 明示指定された世帯に参加する
-        existing_household = await get_household(session, payload.household_id)
-        if existing_household is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Household {payload.household_id} not found",
-            )
-        await create_link(
-            session, line_user_id=line_user_id, household_id=payload.household_id
-        )
-        await session.commit()
-        emit_business(
-            domain="line",
-            action="liff_login",
-            resource_type="household",
-            resource_id=payload.household_id,
-            attributes={"created": False, "already_linked": False},
-            user_id=payload.household_id,
-        )
-        return LiffLoginOut(
-            line_user_id=line_user_id,
-            household_id=payload.household_id,
-            created=False,
-            already_linked=False,
-        )
-
-    # 未指定: 新規世帯を作って自動連携
-    new_id = _new_household_id()
-    await ensure_household(session, new_id, name=f"LINE {new_id}")
-    await create_link(session, line_user_id=line_user_id, household_id=new_id)
-    await session.commit()
+    link, is_new = await ensure_shared_link(session, line_user_id)
     emit_business(
         domain="line",
         action="liff_login",
         resource_type="household",
-        resource_id=new_id,
-        attributes={"created": True, "already_linked": False},
-        user_id=new_id,
+        resource_id=link.household_id,
+        attributes={"already_linked": not is_new},
+        user_id=link.household_id,
     )
     return LiffLoginOut(
         line_user_id=line_user_id,
-        household_id=new_id,
-        created=True,
-        already_linked=False,
+        household_id=link.household_id,
+        already_linked=not is_new,
     )

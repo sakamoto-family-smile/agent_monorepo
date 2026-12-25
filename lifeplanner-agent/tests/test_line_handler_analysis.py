@@ -76,39 +76,10 @@ async def _post_webhook(client) -> None:
 
 
 async def _auto_link(client, stub, *, user_id: str = "U_alice") -> str:
-    """自動連携してから household_id を返す。"""
+    """最初の挨拶を済ませて、共有の世帯の ID を返す。"""
     stub.events_to_return = [_text_event("hello", user_id=user_id)]
     await _post_webhook(client)
-    text = stub.replies[0]["text"]
-    for line in text.splitlines():
-        if line.startswith("世帯ID:"):
-            return line.split(":", 1)[1].strip()
-    raise AssertionError(f"failed to auto-link: {text!r}")
-
-
-async def _link_to_dev_household(client, stub, *, user_id: str = "U_alice") -> str:
-    """API 用の DEV_HOUSEHOLD_ID (= test-household) に /link で繋ぐ。
-
-    `/api/profile/*` は `Depends(get_household_id)` で DEV_HOUSEHOLD_ID を
-    使うため、LINE 経由のコマンドでも同じ世帯を見るには `/link` でこの ID
-    に紐付けが必要。
-    """
-    # まず household を作る (scenario 作成 = ensure_household が内部で走る)
-    r = await client.post(
-        "/api/scenarios",
-        json={
-            "name": "Base",
-            "description": "",
-            "primary_salary": "6000000",
-            "start_year": 2026,
-            "horizon_years": 30,
-        },
-    )
-    assert r.status_code == 201, r.text
-    stub.events_to_return = [_text_event("/link test-household", user_id=user_id)]
-    await _post_webhook(client)
-    assert "参加しました" in stub.replies[0]["text"]
-    stub.replies.clear()
+    assert "はじめまして" in stub.replies[0]["text"]
     return "test-household"
 
 
@@ -176,7 +147,6 @@ async def test_summary_command_default_uses_this_month(client, stub):
 
 
 async def test_networth_command_with_assets_and_liabilities(client, stub):
-    await _link_to_dev_household(client, stub)
     # 許可されている asset kind: cash / deposit / investment / real_estate / other
     await _add_assets_via_api(client, kind="deposit", value=5_000_000)
     await _add_assets_via_api(client, kind="investment", value=3_500_000)
@@ -205,7 +175,6 @@ async def test_networth_command_with_invalid_date_returns_usage(client, stub):
 
 
 async def test_networth_command_falls_back_to_text_when_flex_fails(client, stub):
-    await _link_to_dev_household(client, stub)
     await _add_assets_via_api(client, kind="deposit", value=5_000_000)
 
     stub.replies.clear()
@@ -255,7 +224,7 @@ async def test_anomalies_command_invalid_format_returns_usage(client, stub):
 
 
 async def test_help_text_includes_pr2_commands(client, stub):
-    stub.events_to_return = [_text_event("/help", user_id="U_new")]
+    stub.events_to_return = [_text_event("/help", user_id="U_alice")]
     await _post_webhook(client)
     text = stub.replies[0]["text"]
     assert "/summary" in text

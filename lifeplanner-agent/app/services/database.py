@@ -11,15 +11,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from config import settings
+from models.db import Base
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
-
-from config import settings
-from models.db import Base
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +42,13 @@ def init_engine(db_url: str | None = None) -> AsyncEngine:
     global _engine, _session_factory
     url = db_url or settings.db_url
     _prepare_sqlite_dir(url)
-    _engine = create_async_engine(url, future=True, pool_pre_ping=True)
+    _engine = create_async_engine(
+        url,
+        future=True,
+        pool_pre_ping=True,
+        # SQL のエラー文に明細の値を載せない (ログに残るため)
+        hide_parameters=True,
+    )
     _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
     logger.info("DB engine initialized: %s", url.split("@")[-1])  # 認証情報を出さない
     return _engine

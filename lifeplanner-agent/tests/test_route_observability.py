@@ -59,7 +59,7 @@ async def client_with_sink(tmp_path: Path, monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
     sink = _MemorySink()
-    async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://test") as c:
+    async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://localhost") as c:
         async with main.app.router.lifespan_context(main.app):
             # lifespan の setup_observability() が走った後で sink を差し替える
             from instrumentation import setup as setup_mod
