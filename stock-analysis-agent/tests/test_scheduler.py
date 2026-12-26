@@ -295,3 +295,42 @@ async def test_weekly_picks_job_waits_for_stage3(monkeypatch, tmp_path):
     # 段 3 を止めているときは再試行を繰り返さない
     monkeypatch.setattr(config.settings, "screen_stage3_enabled", False)
     await sched._weekly_picks_job()
+
+
+async def test_costly_job_gives_up_until_the_next_slot(tmp_path):
+    clock = {"now": _jst(2026, 12, 26, 8)}  # 土曜
+
+    async def broken() -> None:
+        raise RuntimeError("budget")
+
+    job = Job("panel", broken, daily_at=time(8, 0), weekday=5, ping=False, max_retries=2)
+    s = Scheduler([job], state=SchedulerState(tmp_path / "s.json"), ping=None, clock=lambda: clock["now"])
+
+    for _ in range(2):
+        await s.run_job(job)
+        assert s.next_run(job, clock["now"]) == clock["now"] + sched.RETRY_DELAY
+        clock["now"] += sched.RETRY_DELAY
+    await s.run_job(job)
+    next_slot = _jst(2027, 1, 2, 8)
+    assert s.next_run(job, clock["now"]) == next_slot
+
+    # 次の予定では数え直す
+    clock["now"] = next_slot
+    await s.run_job(job)
+    assert s.next_run(job, next_slot) == next_slot + sched.RETRY_DELAY
+
+
+async def test_success_resets_the_failure_count(tmp_path):
+    clock = {"now": _jst(2026, 12, 26, 8)}
+    outcomes = iter([False, False, True, False])
+
+    async def flaky() -> None:
+        if not next(outcomes):
+            raise RuntimeError("boom")
+
+    job = Job("panel", flaky, daily_at=time(8, 0), weekday=5, ping=False, max_retries=2)
+    s = Scheduler([job], state=SchedulerState(tmp_path / "s.json"), ping=None, clock=lambda: clock["now"])
+    for _ in range(4):
+        await s.run_job(job)
+        clock["now"] += timedelta(minutes=30)
+    assert s._failures["panel"] == 1

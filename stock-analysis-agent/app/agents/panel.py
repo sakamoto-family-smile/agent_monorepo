@@ -5,7 +5,7 @@
   EDINET の抜粋・ニュースの検索結果) を保存し、以後は毎週その入力のまま分析し直す。
   入力が同じなので、判断が変わればモデルかプロンプトの変化だと分かる。保存する入力は四半期ごとに新しくする
 
-保存先は ``{PANEL_SNAPSHOT_DIR}/snapshots/{四半期}/{銘柄}/`` (input.json と EDINET の PDF)。
+保存先は ``{PANEL_SNAPSHOT_DIR}/snapshots/{四半期}/{銘柄}/`` (input.json と EDINET の本文のテキスト)。
 """
 
 from __future__ import annotations
@@ -13,11 +13,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+
+from agents.pdf_text import READING_GUIDE, UNREADABLE, extract_text
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +29,9 @@ SNAPSHOT_FILE = "input.json"
 # 保存するニュースの検索結果の上限 (1 件・全体)。プロンプトが長くなりすぎないようにする
 MAX_NEWS_RESULT_CHARS = 6000
 MAX_NEWS_ITEMS = 6
+# EDINET の本文を PDF のまま保存していたころの、パスと読み方の指示
+_PDF_PATH = re.compile(r"`[^`\n]*/(?P<document_id>[^/`\n]+)\.pdf`")
+_OLD_GUIDE = re.compile(r"^各 PDF \(定性情報用\).*$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -125,21 +131,21 @@ def save_snapshot(
     ohlcv: list[dict[str, Any]],
     fundamentals: dict[str, Any] | None,
     edinet_section: str,
-    edinet_pdfs: list[str],
+    edinet_files: list[str],
     edinet_ok: bool,
     edinet_filings: int,
     news: list[dict[str, str]],
 ) -> Snapshot:
-    """入力を保存する。EDINET の PDF も写し、本文の中のパスを写した先に書き換える。"""
+    """入力を保存する。EDINET の本文も写し、本文の中のパスを写した先に書き換える。"""
     quarter = quarter_of(today)
     target = _ticker_dir(root, quarter, ticker)
-    pdf_dir = target / "edinet"
-    pdf_dir.mkdir(parents=True, exist_ok=True)
+    edinet_dir = target / "edinet"
+    edinet_dir.mkdir(parents=True, exist_ok=True)
     section = edinet_section
-    for src in edinet_pdfs:
+    for src in edinet_files:
         if not os.path.isfile(src):
             continue
-        dst = pdf_dir / os.path.basename(src)
+        dst = edinet_dir / os.path.basename(src)
         shutil.copyfile(src, dst)
         section = section.replace(src, str(dst))
     snap = Snapshot(
@@ -165,7 +171,26 @@ def save_snapshot(
 
 def load_snapshot(uri: str) -> Snapshot:
     raw = json.loads(Path(uri).read_text(encoding="utf-8"))
-    return Snapshot(**raw, uri=uri)
+    section = _pdf_section_to_text(raw.get("edinet_section") or "", Path(uri).parent / "edinet")
+    return Snapshot(**{**raw, "edinet_section": section}, uri=uri)
+
+
+def _pdf_section_to_text(section: str, edinet_dir: Path) -> str:
+    """PDF のまま保存した古い入力を、テキストを読ませる形に直す (input.json は書き換えない)。"""
+    if not _PDF_PATH.search(section):
+        return section
+
+    def to_text(match: re.Match[str]) -> str:
+        pdf = edinet_dir / f"{match['document_id']}.pdf"
+        dst = pdf.with_suffix(".txt")
+        if not dst.is_file():
+            text = extract_text(pdf.read_bytes()) if pdf.is_file() else None
+            if text is None:
+                return UNREADABLE
+            dst.write_text(text, encoding="utf-8")
+        return f"`{dst}`"
+
+    return _OLD_GUIDE.sub(READING_GUIDE, _PDF_PATH.sub(to_text, section))
 
 
 def trim_news(news: list[dict[str, str]]) -> list[dict[str, str]]:

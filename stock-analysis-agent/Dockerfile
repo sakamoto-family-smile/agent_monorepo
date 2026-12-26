@@ -66,11 +66,13 @@ RUN pip install --no-cache-dir --root-user-action=ignore --upgrade "pip>=26.2"
 # tini: PID 1 として SIGTERM を child に伝搬 (Cloud Run graceful shutdown)
 # ca-certificates / curl: HTTPS (yfinance / LINE / Brave) + healthcheck
 # fonts-noto-cjk: mplfinance チャートの日本語ラベル描画
+# poppler-utils / poppler-data: EDINET の PDF をテキストにする (data がないと日本語が空になる)
 # nodejs/npm: claude-agent-sdk の `claude` CLI + brave-search MCP (npx)
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       tini ca-certificates curl gnupg \
-      fonts-noto-cjk fonts-noto-cjk-extra && \
+      fonts-noto-cjk fonts-noto-cjk-extra \
+      poppler-utils poppler-data && \
     curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \
     npm install -g @anthropic-ai/claude-code @modelcontextprotocol/server-brave-search && \

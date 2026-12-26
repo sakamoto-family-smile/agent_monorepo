@@ -7,6 +7,7 @@
 
 利用者の分析を待たせすぎないよう、1 件ずつ同時実行の枠を取って順に流す。パネルと再実行は重ならない。
 途中で失敗した銘柄だけを、定期処理の再試行のときに分析し直す (済んだ銘柄は週ごとにファイルに残す)。
+予算切れか、続けて ``MAX_CONSECUTIVE_ERRORS`` 回失敗したら、残りは頼まない。
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 JST = ZoneInfo("Asia/Tokyo")
 RUNS_FILE = "runs.json"
 KEEP_RUN_KEYS = 30
+# 詳細レポートは 1 件の費用が大きいので、続けて失敗したら残りを止める
+MAX_CONSECUTIVE_ERRORS = 3
 
 # 1 回の分析を流す関数 (テストで差し替える)。report_complete まで流しきる
 Runner = Callable[..., AsyncIterator[dict]]
@@ -83,6 +86,45 @@ async def _run_one(runner: Runner, request: AnalysisRequest, context) -> int | N
     return report_id
 
 
+async def _run_members(
+    kind: str,
+    members: Sequence[panel_mod.PanelMember],
+    make_context: Callable[[panel_mod.PanelMember], object],
+    *,
+    runner: Runner,
+    log: RunLog,
+    key: str,
+) -> tuple[int, list[str]]:
+    """まだ済んでいない銘柄を順に分析し、(済んだ件数, 失敗した銘柄) を返す。止めた残りも失敗に数える。"""
+    from agents.orchestrator import LLMBudgetExceededError
+
+    pending = [m for m in members if m.ticker not in log.done(key)]
+    failed: list[str] = []
+    ran = 0
+    consecutive = 0
+    for i, member in enumerate(pending):
+        out_of_budget = False
+        try:
+            report_id = await _run_one(runner, AnalysisRequest(query=member.ticker), make_context(member))
+        except Exception as exc:
+            logger.exception("%s analysis failed: %s", kind, member.ticker)
+            report_id = None
+            out_of_budget = isinstance(exc, LLMBudgetExceededError)
+        if report_id is not None:
+            log.mark(key, member.ticker)
+            ran += 1
+            consecutive = 0
+            continue
+        failed.append(member.ticker)
+        consecutive += 1
+        if out_of_budget or consecutive >= MAX_CONSECUTIVE_ERRORS:
+            rest = [m.ticker for m in pending[i + 1 :]]
+            logger.error("%s: 残りの %d 銘柄を止めます (%s)", kind, len(rest), "予算切れ" if out_of_budget else "連続失敗")
+            failed.extend(rest)
+            break
+    return ran, failed
+
+
 def _run_key(kind: str, today: date) -> str:
     """週ごとのキー。再試行が翌日にずれても同じ週なら済んだ銘柄を飛ばす。"""
     year, week, _ = today.isocalendar()
@@ -100,31 +142,21 @@ async def run_panel(
     panel = panel or panel_mod.load_panel(s.panel_path)
     runner = runner or _default_runner()
     root = s.resolved_panel_snapshot_dir
-    log = RunLog(Path(root) / RUNS_FILE)
     key = _run_key("panel", today)
-    failed: list[str] = []
-    ran = 0
+
+    def make_context(member: panel_mod.PanelMember) -> AnalysisContext:
+        return AnalysisContext(
+            run_kind="panel",
+            panel_version=panel.version,
+            company_name=member.name,
+            gateway_key=s.panel_llm_gateway_key or None,
+            capture_snapshot=member.replay and panel_mod.needs_snapshot(root, member.ticker, today),
+        )
+
     async with _lock:
-        for member in panel.members:
-            if member.ticker in log.done(key):
-                continue
-            context = AnalysisContext(
-                run_kind="panel",
-                panel_version=panel.version,
-                company_name=member.name,
-                gateway_key=s.panel_llm_gateway_key or None,
-                capture_snapshot=member.replay and panel_mod.needs_snapshot(root, member.ticker, today),
-            )
-            try:
-                report_id = await _run_one(runner, AnalysisRequest(query=member.ticker), context)
-            except Exception:
-                logger.exception("panel analysis failed: %s", member.ticker)
-                report_id = None
-            if report_id is None:
-                failed.append(member.ticker)
-                continue
-            log.mark(key, member.ticker)
-            ran += 1
+        # 待っている間に別の処理が書き足すので、ロックを取ってから読む
+        log = RunLog(Path(root) / RUNS_FILE)
+        ran, failed = await _run_members("panel", panel.members, make_context, runner=runner, log=log, key=key)
     summary = {"version": panel.version, "ran": ran, "failed": failed}
     logger.info("panel run: %s", summary)
     if failed:
@@ -143,36 +175,24 @@ async def run_replay(
     panel = panel or panel_mod.load_panel(s.panel_path)
     runner = runner or _default_runner()
     root = s.resolved_panel_snapshot_dir
-    log = RunLog(Path(root) / RUNS_FILE)
     key = _run_key("replay", today)
-    failed: list[str] = []
-    skipped: list[str] = []
-    ran = 0
+
     async with _lock:
-        for member in panel.replay_members:
-            if member.ticker in log.done(key):
-                continue
-            uri = panel_mod.latest_snapshot_uri(root, member.ticker)
-            if uri is None:
-                skipped.append(member.ticker)
-                continue
-            context = AnalysisContext(
+        log = RunLog(Path(root) / RUNS_FILE)
+        uris = {m.ticker: panel_mod.latest_snapshot_uri(root, m.ticker) for m in panel.replay_members}
+        skipped = [t for t, uri in uris.items() if uri is None and t not in log.done(key)]
+
+        def make_context(member: panel_mod.PanelMember) -> AnalysisContext:
+            return AnalysisContext(
                 run_kind="replay",
                 panel_version=panel.version,
                 company_name=member.name,
                 gateway_key=s.panel_llm_gateway_key or None,
-                replay=panel_mod.load_snapshot(uri),
+                replay=panel_mod.load_snapshot(uris[member.ticker]),
             )
-            try:
-                report_id = await _run_one(runner, AnalysisRequest(query=member.ticker), context)
-            except Exception:
-                logger.exception("replay analysis failed: %s", member.ticker)
-                report_id = None
-            if report_id is None:
-                failed.append(member.ticker)
-                continue
-            log.mark(key, member.ticker)
-            ran += 1
+
+        members = [m for m in panel.replay_members if uris[m.ticker] is not None]
+        ran, failed = await _run_members("replay", members, make_context, runner=runner, log=log, key=key)
     summary = {"version": panel.version, "ran": ran, "skipped": skipped, "failed": failed}
     logger.info("replay run: %s", summary)
     if failed:

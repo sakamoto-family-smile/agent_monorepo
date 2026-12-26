@@ -310,6 +310,7 @@ async def test_failing_tool_emits_status_error(monkeypatch, sink, tmp_path: Path
         yield UserMessage(
             content=[ToolResultBlock(tool_use_id="tu_x", content="oops", is_error=True)]
         )
+        yield AssistantMessage(content=[TextBlock(text="取得できた範囲の分析です")])
         yield ResultMessage()
 
     monkeypatch.setattr(orchestrator, "query", _fake_query)
