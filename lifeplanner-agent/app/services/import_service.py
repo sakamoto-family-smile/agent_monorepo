@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 
@@ -23,13 +24,15 @@ from services import import_archive
 from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_CSV_BYTES = 5 * 1024 * 1024
-# 取り消しがこの件数と割合の両方を超えたら保留する
+# 取り消しがこの件数と割合の両方を超えた月があれば保留する
 HOLD_MIN_REMOVALS = 5
 HOLD_REMOVAL_RATIO = 0.2
 
 DUPLICATE = "duplicate"
 
 _PERIOD_PATTERN = re.compile(r"(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})")
+# アプリ版は 1 年分で、名前に年しか入らない
+_YEAR_PATTERN = re.compile(r"収入・支出詳細_(\d{4})(?![\d_-])")
 
 # 取り込みは LINE・inbox・API から同時に来うる。突き合わせの途中で DB が変わらないよう 1 つずつ行う
 _lock = asyncio.Lock()
@@ -62,12 +65,20 @@ class _Source:
 
 
 def period_from_name(file_name: str) -> Period | None:
-    """`収入・支出詳細_2026-04-01_2026-04-30.csv` のような名前から期間を読む。"""
+    """ME が付けた名前から期間を読む。
+
+    Web 版は `収入・支出詳細_2026-04-01_2026-04-30.csv`、アプリ版は `収入・支出詳細_2026.csv`。
+    """
     match = _PERIOD_PATTERN.search(file_name)
-    if match is None:
+    year = _YEAR_PATTERN.search(file_name)
+    if match is not None:
+        first, last = match.groups()
+    elif year is not None:
+        first, last = f"{year[1]}-01-01", f"{year[1]}-12-31"
+    else:
         return None
     try:
-        start, end = (date.fromisoformat(v) for v in match.groups())
+        start, end = date.fromisoformat(first), date.fromisoformat(last)
     except ValueError:
         return None
     return Period(start, end) if start <= end else None
@@ -113,6 +124,16 @@ async def _is_duplicate(session: AsyncSession, household_id: str, source: _Sourc
     return False
 
 
+def _too_many(removed: list[Transaction], active: list[Transaction]) -> bool:
+    """月ごとに見る。1 年分をまとめて数えると、数か月分が欠けた CSV を見逃すため。"""
+    totals = Counter((row.date.year, row.date.month) for row in active)
+    gone = Counter((row.date.year, row.date.month) for row in removed)
+    return any(
+        count > HOLD_MIN_REMOVALS and count > totals[month] * HOLD_REMOVAL_RATIO
+        for month, count in gone.items()
+    )
+
+
 async def _find_removed(
     session: AsyncSession, household_id: str, source: _Source
 ) -> tuple[list[Transaction], bool]:
@@ -129,10 +150,7 @@ async def _find_removed(
     removed = [row for row in active if row.source_id not in ids]
     if not ids:  # 見出しだけの CSV は、件数が少なくても確かめる
         return removed, bool(removed)
-    too_many = len(removed) > HOLD_MIN_REMOVALS and (
-        len(removed) > len(active) * HOLD_REMOVAL_RATIO
-    )
-    return removed, too_many
+    return removed, _too_many(removed, active)
 
 
 async def _discard_held(

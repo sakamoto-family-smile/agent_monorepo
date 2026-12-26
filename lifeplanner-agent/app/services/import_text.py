@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import re
+from datetime import date
 
 from repositories.import_batch import HELD
 from services.import_service import DUPLICATE, ImportOutcome, Period
@@ -24,6 +25,8 @@ def _period_label(period: Period | None) -> str:
         start.day == 1 and end.day == last_day
     ):
         return f"{start.year}年{start.month}月分"
+    if (start, end) == (date(start.year, 1, 1), date(start.year, 12, 31)):
+        return f"{start.year}年分"
     return f"{start:%Y/%m/%d}〜{end:%Y/%m/%d} 分"
 
 
