@@ -1,0 +1,30 @@
+<clickhouse>
+    <!-- ClickHouse 自身の診断ログ。既定では保存期間が無く、1 か月で約 15GB たまって、
+         メモリの上限に達して Langfuse の書き込みが失敗し続けた -->
+    <trace_log remove="1"/>
+    <text_log remove="1"/>
+    <part_log remove="1"/>
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <background_schedule_pool_log remove="1"/>
+    <opentelemetry_span_log remove="1"/>
+    <processors_profile_log remove="1"/>
+    <query_metric_log remove="1"/>
+    <query_views_log remove="1"/>
+
+    <!-- Langfuse が読むので残す -->
+    <query_log>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+    </query_log>
+    <!-- 原因を調べるときのために短く残す -->
+    <error_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </error_log>
+
+    <!-- ファイルのログ (/var/log/clickhouse-server)。既定の trace は細かすぎる -->
+    <logger>
+        <level>information</level>
+        <size>100M</size>
+        <count>5</count>
+    </logger>
+</clickhouse>

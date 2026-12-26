@@ -139,6 +139,14 @@ Claude Code の設定 `modelOverrides` で別名を既知のモデルに対応�
 - `x-litellm-trace-id` は Langfuse の **session ID** になる (トレースは呼び出しごと)。分析 1 回 = 1 セッションとして扱う。
 - 従来のトレース・スコア読み出し API は使えない。スコアの書き込み (`POST /api/public/scores`、`sessionId` 指定可)、データセット、Annotation Queue、`/api/public/v2/observations`、`/api/public/v2/metrics` は使える。
 
+### ClickHouse のメモリと診断ログ
+
+- 上限は 4GB (`langfuse/override.yml`)。足りなくなると Langfuse の画面や API が 422 を返し、記録が欠ける。
+  `docker logs --since 1h llm-gateway-langfuse-worker-1 2>&1 | grep -ci "memory limit"` が 0 でなければ疑う。
+- ClickHouse 自身の診断ログ (`system.trace_log` など) は止めてある (`langfuse/clickhouse/system-logs.xml`)。
+  `query_log` は Langfuse が読むので 30 日、`error_log` は 7 日残す。
+- 設定を変えても、すでにあるログのテーブルは消えない。保存期間を変えたテーブルは、古い方が `query_log_0` のような名前で残る。
+
 ## 評価サービス (llm-eval)
 
 stock-analysis-agent のレポートを 21 営業日後に実績と突き合わせて採点し、スコアを Langfuse の分析のセッションに付ける
