@@ -4,7 +4,7 @@
 # - v4 の ai-gateway は使わない
 # - ClickHouse のメモリに上限を付ける (Mac mini の Docker は約 17.5GB を他のサービスと分け合う。
 #   上限がないとキャッシュで使い続け、security-platform の集計が OOM で落ちたことがある。
-#   1.5GB では足りず、書き込みが失敗し続けた)
+#   1.5GB では書き込みが失敗し続け、4GB でも本文の大きい記録の書き込みとマージが重なると足りなくなった)
 # - ClickHouse 自身の診断ログを減らす (clickhouse/system-logs.xml)
 services:
   langfuse-worker:
@@ -18,7 +18,7 @@ services:
     profiles: ["disabled"]
   clickhouse:
     ports: !reset []
-    mem_limit: 4g
+    mem_limit: 6g
     volumes:
       - ./clickhouse/system-logs.xml:/etc/clickhouse-server/config.d/system-logs.xml:ro
   minio:
