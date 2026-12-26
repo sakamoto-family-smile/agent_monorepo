@@ -19,6 +19,8 @@ GCP では Cloud Run Job + Scheduler を使うので、どのジョブも既定�
 
 日次ジョブは再起動をまたいで最終成功時刻を SCHEDULER_STATE_PATH に残し、止まっている間に
 過ぎた回は起動後すぐ 1 回実行する。失敗したら RETRY_DELAY 後にやり直す。
+詳細レポートを流すジョブは費用がかかるので、やり直しは 1 回の予定につき COSTLY_JOB_RETRIES 回まで。
+この回数も SCHEDULER_STATE_PATH の "failures" に残す (すぐ流し直したいときは、その行を消して再起動する)。
 成否は Healthchecks.io に `stock-<job>` で ping する (health は `stock-backend` の生存 ping も送る)。
 """
 
@@ -31,6 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -42,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 JST = ZoneInfo("Asia/Tokyo")
 RETRY_DELAY = timedelta(hours=1)
+COSTLY_JOB_RETRIES = 2
+_FAILURES = "failures"  # 状態ファイルの中のキー (ジョブ名と重ならないこと)
 STARTUP_DELAY = timedelta(seconds=30)  # 起動直後の DB 初期化・migration と重ならないよう少し待つ
 
 
@@ -55,6 +60,7 @@ class Job:
     weekday: int | None = None  # daily_at と組で毎週 (0=月 … 6=日)
     # Healthchecks.io は自動作成した check の周期が 1 日なので、毎週のジョブは ping しない
     ping: bool = True
+    max_retries: int | None = None  # 1 回の予定につきやり直す回数。None なら次の予定まで続ける
 
 
 def parse_hhmm(value: str) -> time:
@@ -63,11 +69,11 @@ def parse_hhmm(value: str) -> time:
 
 
 class SchedulerState:
-    """日次ジョブの最終成功時刻 (UTC ISO) を JSON ファイルに残す。"""
+    """日次ジョブの最終成功時刻 (UTC ISO) と、やり直しに上限があるジョブの失敗を JSON ファイルに残す。"""
 
     def __init__(self, path: Path) -> None:
         self._path = path
-        self._data: dict[str, str] = {}
+        self._data: dict[str, Any] = {}
         if path.exists():
             try:
                 self._data = dict(json.loads(path.read_text(encoding="utf-8")))
@@ -79,7 +85,24 @@ class SchedulerState:
         return datetime.fromisoformat(raw) if raw else None
 
     def record_success(self, job: str, at: datetime) -> None:
-        self._data = {**self._data, job: at.isoformat()}
+        self._write({**self._data, job: at.isoformat()})
+
+    def failures(self) -> dict[str, tuple[datetime, int]]:
+        """ジョブごとの (最後に失敗した時刻, 今の予定での回数)。"""
+        raw = self._data.get(_FAILURES) or {}
+        return {job: (datetime.fromisoformat(f["at"]), int(f["count"])) for job, f in raw.items()}
+
+    def record_failure(self, job: str, at: datetime, count: int) -> None:
+        failures = {**(self._data.get(_FAILURES) or {}), job: {"at": at.isoformat(), "count": count}}
+        self._write({**self._data, _FAILURES: failures})
+
+    def clear_failure(self, job: str) -> None:
+        failures = self._data.get(_FAILURES) or {}
+        if job in failures:
+            self._write({**self._data, _FAILURES: {k: v for k, v in failures.items() if k != job}})
+
+    def _write(self, data: dict[str, Any]) -> None:
+        self._data = data
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
@@ -130,6 +153,14 @@ def next_weekly_run(
     return upcoming.astimezone(UTC)
 
 
+def _next_slot(job: Job, now: datetime) -> datetime:
+    """``now`` より後の、最初の予定時刻 (UTC)。"""
+    assert job.daily_at is not None
+    if job.weekday is not None:
+        return next_weekly_run(now, job.weekday, job.daily_at, now)
+    return next_daily_run(now, job.daily_at, now)
+
+
 class Scheduler:
     def __init__(
         self,
@@ -144,7 +175,9 @@ class Scheduler:
         self._ping = ping
         self._clock = clock
         self._db_lock = asyncio.Lock()
-        self._last_failure: dict[str, datetime] = {}
+        saved = state.failures()
+        self._last_failure: dict[str, datetime] = {job: at for job, (at, _) in saved.items()}
+        self._failures: dict[str, int] = {job: n for job, (_, n) in saved.items()}  # 今の予定で続けて失敗した回数
         self._tasks: list[asyncio.Task] = []
 
     @property
@@ -153,6 +186,10 @@ class Scheduler:
 
     async def run_job(self, job: Job) -> bool:
         started = self._clock()
+        if job.max_retries is not None:
+            # 途中でプロセスごと落ちても 1 回と数えるよう、先に失敗として残し、成功したら消す
+            self._record_failure(job, started)
+            self._state.record_failure(job.name, started, self._failures[job.name])
         try:
             if job.writes_db:
                 async with self._db_lock:
@@ -165,15 +202,37 @@ class Scheduler:
             ok = False
         if ok:
             self._last_failure.pop(job.name, None)
+            self._failures.pop(job.name, None)
+            self._state.clear_failure(job.name)
             if job.daily_at is not None:
                 self._state.record_success(job.name, started)
-        else:
-            self._last_failure[job.name] = started
+        elif job.max_retries is None:
+            self._record_failure(job, started)
+        elif self._failures[job.name] > job.max_retries:
+            logger.error("scheduled job gave up until the next slot: %s", job.name)
         if self._ping is not None and job.ping:
             await self._ping(job.name, ok)
         return ok
 
+    def _record_failure(self, job: Job, started: datetime) -> None:
+        previous = self._last_failure.get(job.name)
+        # 前の失敗のあとに次の予定時刻を迎えていれば、新しい予定として数え直す
+        same_slot = previous is not None and (
+            job.daily_at is None or _next_slot(job, previous) == _next_slot(job, started)
+        )
+        count = self._failures.get(job.name, 0) + 1 if same_slot else 1
+        self._failures[job.name] = count
+        self._last_failure[job.name] = started
+
     def next_run(self, job: Job, now: datetime) -> datetime:
+        last_failure = self._last_failure.get(job.name)
+        if (
+            job.max_retries is not None
+            and last_failure is not None
+            and self._failures.get(job.name, 0) > job.max_retries
+        ):
+            # 失敗した回の次の予定。流している間に過ぎていれば、すぐ流す
+            return max(now, _next_slot(job, last_failure))
         if job.daily_at is not None and job.weekday is not None:
             return next_weekly_run(
                 now,
@@ -356,11 +415,25 @@ def build_scheduler() -> Scheduler | None:
         jobs.append(Job("backup", _backup_job, daily_at=parse_hhmm(s.backup_time), writes_db=True))
     if s.panel_enabled:
         jobs.append(
-            Job("panel", _panel_job, daily_at=parse_hhmm(s.panel_time), weekday=s.panel_weekday, ping=False)
+            Job(
+                "panel",
+                _panel_job,
+                daily_at=parse_hhmm(s.panel_time),
+                weekday=s.panel_weekday,
+                ping=False,
+                max_retries=COSTLY_JOB_RETRIES,
+            )
         )
     if s.replay_enabled:
         jobs.append(
-            Job("replay", _replay_job, daily_at=parse_hhmm(s.replay_time), weekday=s.panel_weekday, ping=False)
+            Job(
+                "replay",
+                _replay_job,
+                daily_at=parse_hhmm(s.replay_time),
+                weekday=s.panel_weekday,
+                ping=False,
+                max_retries=COSTLY_JOB_RETRIES,
+            )
         )
     if s.screen_stage1_enabled:
         # 株価の取得に数分かかるので DB のロックは取らない (書き込みは最後の短いトランザクションだけ)
@@ -388,6 +461,7 @@ def build_scheduler() -> Scheduler | None:
                 daily_at=parse_hhmm(s.screen_stage3_time),
                 weekday=s.screen_stage3_weekday,
                 ping=False,
+                max_retries=COSTLY_JOB_RETRIES,
             )
         )
     if s.weekly_picks_user_id_list:

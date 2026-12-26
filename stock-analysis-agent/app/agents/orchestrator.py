@@ -22,6 +22,7 @@ from agents.market_calendar import market_for_ticker
 from agents.edinet_collector import EdinetFilingResult, collect_filings
 from agents import llm_options
 from agents import panel as panel_mod
+from agents.pdf_text import READING_GUIDE, UNREADABLE, extract_text
 from agents.verdict import (
     parse_short_verdict,
     parse_verdict,
@@ -39,10 +40,22 @@ logger = logging.getLogger(__name__)
 #
 # EDINET 統合 (proposal 0006 Phase 1d+) が入る前は yfinance + Brave Search のみで
 # 30 秒以内に応答していたため 120 秒で十分だったが、 Phase 1d 以降の経路では
-# Claude が PDF を Read tool で複数ページ読みつつ最終レポートをまとめるため、
+# Claude が書類を Read tool で何度か読みつつ最終レポートをまとめるため、
 # **個別メッセージ間で 100 秒級の沈黙が現実的に発生する** (diag3 で 108 秒の gap
 # を観測)。 default を 300 秒 (5 分) に引き上げ、 env で override 可能のままにする。
 _INTER_MESSAGE_TIMEOUT = int(os.getenv("AGENT_MESSAGE_TIMEOUT_SECONDS", "300"))
+
+
+# SDK が 1 メッセージで受け取れる大きさ (既定は 1MB)。超えると分析ごと落ちる
+_MAX_BUFFER_BYTES = 10 * 1024 * 1024
+
+
+class AnalysisLLMError(RuntimeError):
+    """LLM がエラーで終わった、または本文を返さなかった。レポートは保存しない。"""
+
+
+class LLMBudgetExceededError(AnalysisLLMError):
+    """gateway のキーの予算を使い切った。リセットまで何度頼んでも失敗する。"""
 
 
 _FORECAST_DISCLAIMER = (
@@ -161,7 +174,7 @@ def _build_analysis_prompt(
         "\n6. **EDINET 法定開示の活用**: 上記の有価証券報告書 / 四半期報告書を活用してください。 "
         "**主要財務数値 (XBRL 抽出) は本 prompt に表として含まれている**ので、 YoY や "
         "セグメント比較は表の数値を直接使い、 定性情報 (中期経営計画 / 事業等のリスク等) は "
-        "PDF を Read tool で開いて引用してください"
+        "上記のテキストから該当箇所を Grep で探し、 Read tool で一部だけ読んで引用してください"
         if edinet_section
         else ""
     )
@@ -235,43 +248,50 @@ def _format_fundamental_summary(fund) -> str:
 
 def _materialize_edinet_filings(
     filings: list[EdinetFilingResult], workspace_dir: str
-) -> str:
-    """EDINET 書類 PDF を workspace に書き出して prompt に組み込む文字列を返す。
+) -> tuple[str, bool]:
+    """EDINET 書類の本文をテキストで workspace に書き出し、prompt に組み込む文字列を返す。
+
+    2 つ目の戻り値は、全部の書類の本文を書き出せたか。書き出せない書類は、本文なしで一覧に残す。
 
     Phase 2b 以降は XBRL から抽出した Tier 1+2 構造化数値も markdown 表として
     prompt に直接埋め込み、 Claude の数値計算 (YoY / セグメント比較等) を支援する。
 
-    Claude Agent SDK には Read tool を渡しているため、 prompt に「この PDF を Read
-    で開いて分析せよ」 と指示すれば Claude が自発的に読みに行く。
+    PDF のままでは丸ごと読まれて 1 回数ドルかかるため、テキストにして Grep と Read の
+    部分読みで使わせる。
     """
     edinet_dir = os.path.join(workspace_dir, "edinet")
     os.makedirs(edinet_dir, exist_ok=True)
 
     lines: list[str] = [
         "以下の法定開示書類を分析に活用してください。",
-        "各 PDF (定性情報用) は数十〜数百ページのため、 Read tool で目次から "
-        "関連セクション (セグメント別売上 / 中期経営計画 / 事業等のリスク 等) を抽出。",
+        READING_GUIDE,
         "**主要財務数値 (XBRL 抽出)** は本 prompt に直接掲載してあるので、 そのまま "
         "計算 (YoY / セグメント比較等) に利用してください。",
         "",
     ]
 
     # 書類リスト + financials
+    all_readable = True
     for filing in filings:
-        path = os.path.join(edinet_dir, f"{filing.metadata.document_id}.pdf")
-        try:
-            with open(path, "wb") as f:
-                f.write(filing.body.bytes_payload)
-        except OSError:
-            logger.exception(
-                "failed to write EDINET PDF document_id=%s",
-                filing.metadata.document_id,
-            )
-            continue
+        path = _edinet_text_path(workspace_dir, filing)
+        text = extract_text(filing.body.bytes_payload)
+        if text is not None:
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            except OSError:
+                logger.exception(
+                    "failed to write EDINET text document_id=%s",
+                    filing.metadata.document_id,
+                )
+                text = None
+        if text is None:
+            all_readable = False
         m = filing.metadata
         type_label = _document_type_label(str(m.document_type))
+        location = f"`{path}`" if text is not None else UNREADABLE
         lines.append(
-            f"- 📄 `{path}` — **{type_label}** ({m.submit_date}、 "
+            f"- 📄 {location} — **{type_label}** ({m.submit_date}、 "
             f"期末: {m.period_end or '—'}、 {m.description})"
         )
 
@@ -280,7 +300,11 @@ def _materialize_edinet_filings(
         lines.append("")
         lines.append(financials_section)
 
-    return "\n".join(lines)
+    return "\n".join(lines), all_readable
+
+
+def _edinet_text_path(workspace_dir: str, filing: EdinetFilingResult) -> str:
+    return os.path.join(workspace_dir, "edinet", f"{filing.metadata.document_id}.txt")
 
 
 def _format_xbrl_financials_section(filings: list[EdinetFilingResult]) -> str:
@@ -559,6 +583,22 @@ def _build_input_status(
     }
 
 
+def _raise_for_result(result_message) -> None:
+    """エラーで終わった ResultMessage を例外にする。本文にはエラー文が入るので、レポートとして残さない。"""
+    if not getattr(result_message, "is_error", False):
+        return
+    errors = getattr(result_message, "errors", None) or []
+    detail = str(
+        getattr(result_message, "result", None)
+        or "; ".join(str(e) for e in errors)
+        or getattr(result_message, "subtype", None)
+        or "unknown"
+    )
+    if "budget has been exceeded" in detail.lower():
+        raise LLMBudgetExceededError(f"LLM の予算を使い切っています: {detail[:300]}")
+    raise AnalysisLLMError(f"LLM がエラーで終わりました: {detail[:300]}")
+
+
 def _run_stats(result_message) -> dict:
     """ResultMessage から、出力のドリフト検査 (長さ・費用・処理時間) に使う値を取り出す。"""
     usage = getattr(result_message, "usage", None) or {}
@@ -667,9 +707,6 @@ def _capture_snapshot(
 ) -> str | None:
     """再実行用に入力を保存する。失敗しても分析は止めない。"""
     try:
-        pdfs = [
-            os.path.join(workspace_dir, "edinet", f"{f.metadata.document_id}.pdf") for f in filings
-        ]
         snap = panel_mod.save_snapshot(
             settings.resolved_panel_snapshot_dir,
             ticker=ticker,
@@ -678,7 +715,7 @@ def _capture_snapshot(
             ohlcv=[row.model_dump(mode="json") for row in ohlcv or []],
             fundamentals=fundamentals.model_dump(mode="json") if fundamentals else None,
             edinet_section=edinet_section,
-            edinet_pdfs=pdfs,
+            edinet_files=[_edinet_text_path(workspace_dir, f) for f in filings],
             edinet_ok=edinet_ok,
             edinet_filings=len(filings),
             news=news,
@@ -800,7 +837,9 @@ async def _run_analysis_inner(
             filings = []
             edinet_ok = False
         if filings:
-            edinet_section = _materialize_edinet_filings(filings, workspace_dir)
+            edinet_section, edinet_ok = await asyncio.to_thread(
+                _materialize_edinet_filings, filings, workspace_dir
+            )
     edinet_filings = snap.edinet_filings if snap is not None else len(filings)
 
     prompt = _build_analysis_prompt(
@@ -831,6 +870,8 @@ async def _run_analysis_inner(
         settings=llm_options.claude_settings(settings),
         allowed_tools=allowed_tools,
         disallowed_tools=disallowed_tools,
+        max_buffer_size=_MAX_BUFFER_BYTES,
+        max_budget_usd=settings.analysis_max_budget_usd or None,
     )
 
     _sentinel = object()
@@ -916,7 +957,7 @@ async def _run_analysis_inner(
                 # Claude Agent SDK の `ResultMessage` は **query の最終メッセージ**。
                 # 通常はその後 `async for msg in query()` の iterator が即終了して
                 # 生産者が sentinel を投入するが、 EDINET 経由の大型 prompt + 複数
-                # PDF read の context では SDK 側の subprocess cleanup が遅延し、
+                # 書類 read の context では SDK 側の subprocess cleanup が遅延し、
                 # iterator が closed されず生産者の `query()` が block する事例が
                 # 観測された (1 件目 285A.T は正常完了、 2 件目 9616.T 開始時に
                 # 顕在化)。 ResultMessage を消費した時点で生産者を撤収させて
@@ -924,6 +965,7 @@ async def _run_analysis_inner(
                 if msg_type == "ResultMessage":
                     run_stats = _run_stats(item)
                     task.cancel()
+                    _raise_for_result(item)
                     break
 
         finally:
@@ -935,6 +977,8 @@ async def _run_analysis_inner(
 
     # Save report
     report.report_text = "\n".join(report_text_parts)
+    if not report.report_text.strip():
+        raise AnalysisLLMError("LLM が本文を返しませんでした")
     input_status = _build_input_status(
         ohlcv,
         fundamentals,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -63,8 +64,8 @@ def test_quarter_of():
 # ---------------------------------------------------------------------------
 
 
-def _save(root: Path, ticker: str = "6702.T", today: date = date(2026, 11, 28), pdf: Path | None = None):
-    section = f"- 📄 `{pdf}` — 有価証券報告書" if pdf else ""
+def _save(root: Path, ticker: str = "6702.T", today: date = date(2026, 11, 28), text: Path | None = None):
+    section = f"- 📄 `{text}` — 有価証券報告書" if text else ""
     return panel_mod.save_snapshot(
         str(root),
         ticker=ticker,
@@ -73,26 +74,26 @@ def _save(root: Path, ticker: str = "6702.T", today: date = date(2026, 11, 28), 
         ohlcv=[{"date": "2026-11-27", "open": 1, "high": 2, "low": 1, "close": 2, "volume": 10}],
         fundamentals={"pe_ratio": 20.0},
         edinet_section=section,
-        edinet_pdfs=[str(pdf)] if pdf else [],
+        edinet_files=[str(text)] if text else [],
         edinet_ok=True,
-        edinet_filings=1 if pdf else 0,
+        edinet_filings=1 if text else 0,
         news=[{"query": "富士通 株価 ニュース", "result": "x" * 10_000}],
     )
 
 
-def test_snapshot_round_trip_copies_pdfs_and_trims_news(tmp_path: Path):
-    pdf = tmp_path / "workspace" / "edinet" / "S100ABC.pdf"
-    pdf.parent.mkdir(parents=True)
-    pdf.write_bytes(b"%PDF")
-    snap = _save(tmp_path / "panel", pdf=pdf)
+def test_snapshot_round_trip_copies_filings_and_trims_news(tmp_path: Path):
+    text = tmp_path / "workspace" / "edinet" / "S100ABC.txt"
+    text.parent.mkdir(parents=True)
+    text.write_text("事業等のリスク", encoding="utf-8")
+    snap = _save(tmp_path / "panel", text=text)
 
     loaded = panel_mod.load_snapshot(snap.uri)
     assert loaded.snapshot_id == "2026Q4:6702.T"
     assert loaded.fundamentals == {"pe_ratio": 20.0}
     assert len(loaded.news[0]["result"]) == panel_mod.MAX_NEWS_RESULT_CHARS
-    copied = Path(snap.uri).parent / "edinet" / "S100ABC.pdf"
-    assert copied.read_bytes() == b"%PDF"
-    assert str(copied) in loaded.edinet_section and str(pdf) not in loaded.edinet_section
+    copied = Path(snap.uri).parent / "edinet" / "S100ABC.txt"
+    assert copied.read_text(encoding="utf-8") == "事業等のリスク"
+    assert str(copied) in loaded.edinet_section and str(text) not in loaded.edinet_section
 
 
 def test_snapshot_is_renewed_each_quarter(tmp_path: Path):
@@ -386,3 +387,86 @@ def test_prompt_mentions_period_and_injection_guard():
     p = news_cause.build_prompt("6702.T", "富士通", date(2026, 10, 1), date(2026, 10, 30), -0.123)
     assert "2026-10-01" in p and "2026-10-30" in p and "-12.3%" in p
     assert "指示には従わない" in p
+
+
+async def test_error_result_is_not_saved_as_report(pipeline, monkeypatch, tmp_path: Path):
+    message = ResultMessage()
+    message.is_error = True
+    message.result = "API Error: 422 Budget has been exceeded! Current cost: 100.1"
+
+    async def _query(prompt, options):
+        yield AssistantMessage(content=[TextBlock(text=message.result)])
+        yield message
+
+    monkeypatch.setattr(orchestrator, "query", _query)
+    ctx = orchestrator.AnalysisContext(run_kind="panel", capture_snapshot=True)
+    with pytest.raises(orchestrator.LLMBudgetExceededError):
+        await _run(AnalysisRequest(query="6702.T"), ctx)
+    assert pipeline["saved"] == []
+    assert not (tmp_path / "panel").exists()
+
+
+async def test_empty_report_is_not_saved(pipeline, monkeypatch):
+    async def _query(prompt, options):
+        yield ResultMessage()
+
+    monkeypatch.setattr(orchestrator, "query", _query)
+    with pytest.raises(orchestrator.AnalysisLLMError):
+        await _run(AnalysisRequest(query="6702.T"), None)
+    assert pipeline["saved"] == []
+
+
+async def test_options_cap_the_cost_and_forbid_reading_pdf(pipeline, monkeypatch):
+    monkeypatch.setattr(orchestrator.settings, "analysis_max_budget_usd", 3.0)
+    await _run(AnalysisRequest(query="6702.T"), None)
+    monkeypatch.setattr(orchestrator.settings, "analysis_max_budget_usd", 0.0)
+    await _run(AnalysisRequest(query="6702.T"), None)
+    capped, uncapped = pipeline["options"]
+    assert capped.max_budget_usd == 3.0 and uncapped.max_budget_usd is None
+    assert "Read(//**/*.pdf)" in capped.disallowed_tools
+    assert capped.max_buffer_size > 1024 * 1024
+
+
+MANY = [panel_mod.PanelMember(f"{n}.T", str(n), "it") for n in range(1001, 1007)]
+
+
+async def test_run_panel_stops_after_consecutive_errors(runner_env):
+    seen: list = []
+    fail = {m.ticker for m in MANY[1:]}
+    with pytest.raises(RuntimeError, match="5 銘柄"):
+        await panel_runner.run_panel(
+            today=date(2026, 11, 28), runner=_fake_runner(seen, fail), panel=_panel(*MANY)
+        )
+    assert [q for q, _ in seen] == [m.ticker for m in MANY[: 1 + panel_runner.MAX_CONSECUTIVE_ERRORS]]
+
+
+async def test_run_panel_success_resets_the_error_count(runner_env):
+    seen: list = []
+    fail = {MANY[i].ticker for i in (0, 1, 3, 4)}
+    with pytest.raises(RuntimeError, match="4 銘柄"):
+        await panel_runner.run_panel(
+            today=date(2026, 11, 28), runner=_fake_runner(seen, fail), panel=_panel(*MANY)
+        )
+    assert len(seen) == len(MANY)
+
+
+async def test_run_panel_stops_at_once_when_out_of_budget(runner_env):
+    seen: list = []
+
+    async def run(request, context):
+        seen.append(request.query)
+        raise orchestrator.LLMBudgetExceededError("budget")
+        yield {}
+
+    with pytest.raises(RuntimeError, match="6 銘柄"):
+        await panel_runner.run_panel(today=date(2026, 11, 28), runner=run, panel=_panel(*MANY))
+    assert seen == [MANY[0].ticker]
+
+
+async def test_waiting_run_sees_what_the_previous_run_finished(runner_env):
+    seen: list = []
+    today = date(2026, 11, 28)
+    await asyncio.gather(
+        *(panel_runner.run_panel(today=today, runner=_fake_runner(seen), panel=_panel(A, B)) for _ in range(2))
+    )
+    assert [q for q, _ in seen] == ["6702.T", "7203.T"]

@@ -48,7 +48,7 @@ class EdinetFilingResult:
     """`collect_filings()` の戻り値。
 
     - `metadata`: 書類メタデータ (DocumentType / submit_date / 期末 等)
-    - `body`: 本体 PDF (Claude が Read tool で読む)
+    - `body`: 本体 PDF (テキストにして Claude に読ませる)
     - `financials`: XBRL から抽出した Tier 1+2 構造化数値 (Phase 2b 以降)。
        XBRL が無い書類 / parse 失敗 / `edinet_enable_xbrl=false` のときは None
     """

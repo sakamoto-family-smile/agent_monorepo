@@ -158,6 +158,7 @@ async def backfill(req: BackfillRequest):
 
     BACKFILL_MIN_AS_OF (学習の締め切り + 余裕) より前と、今日以降の基準日は断る。
     """
+    from agents.orchestrator import AnalysisLLMError
     from services.panel_runner import run_backfill_one
 
     today = datetime.now(JST).date()
@@ -170,6 +171,8 @@ async def backfill(req: BackfillRequest):
         report_id = await run_backfill_one(req.ticker, req.as_of, req.company_name)
     except TimeoutError:
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="timeout") from None
+    except AnalysisLLMError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     if report_id is None:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="analysis failed")
     return {"report_id": report_id}

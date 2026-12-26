@@ -59,6 +59,10 @@ class Settings:
     # Security Platform MCP Proxy URL (empty = direct MCP)
     mcp_proxy_url: str = os.getenv("MCP_PROXY_URL", "")
 
+    # 詳細レポート 1 件で使ってよい費用 (USD、CLI の概算)。超えたら途中で止めて失敗にする。0 なら上限なし。
+    # 普段は 1〜2 USD。gateway のキーの予算とは別の、1 件の暴走を止めるための値
+    analysis_max_budget_usd: float = float(os.getenv("ANALYSIS_MAX_BUDGET_USD", "3"))
+
     # Cache settings
     price_cache_ttl_hours: int = int(os.getenv("PRICE_CACHE_TTL_HOURS", "24"))
 

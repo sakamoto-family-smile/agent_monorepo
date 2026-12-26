@@ -16,6 +16,8 @@ from config import Settings
 # 分析に要るのは Read / Glob / Grep と Brave Search の MCP だけ。
 DISALLOWED_TOOLS: tuple[str, ...] = (
     "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task",
+    # PDF は丸ごと読まれて 1 回数ドルかかる。書類はテキストにして渡す (agents/pdf_text.py)
+    "Read(//**/*.pdf)",
 )
 
 
