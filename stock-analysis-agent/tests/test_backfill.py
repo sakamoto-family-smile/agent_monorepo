@@ -210,6 +210,18 @@ def test_backfill_api_rejects_dates_before_the_cutoff_or_in_the_future(api, as_o
     assert seen == []
 
 
+def test_backfill_api_returns_502_on_llm_error(api, monkeypatch):
+    client, _ = api
+
+    async def _runner(request, context):
+        raise orchestrator.AnalysisLLMError("budget exceeded")
+        yield
+
+    monkeypatch.setattr(panel_runner, "_default_runner", lambda: _runner)
+    resp = client.post("/internal/backfill", json={"ticker": "6702.T", "as_of": "2026-08-07"}, headers=H)
+    assert resp.status_code == 502
+
+
 def test_backfill_api_is_hidden_when_disabled(api, monkeypatch):
     import config
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, time, timedelta
 
 import pytest
@@ -334,3 +335,30 @@ async def test_success_resets_the_failure_count(tmp_path):
         await s.run_job(job)
         clock["now"] += timedelta(minutes=30)
     assert s._failures["panel"] == 1
+
+
+async def test_give_up_survives_restart_and_counts_a_killed_run(tmp_path):
+    now = _jst(2026, 12, 26, 8)
+
+    async def killed() -> None:
+        raise asyncio.CancelledError
+
+    job = Job("panel", killed, daily_at=time(8, 0), weekday=5, ping=False, max_retries=1)
+    for expected in (now + sched.RETRY_DELAY, _jst(2027, 1, 2, 8)):
+        s = Scheduler([job], state=SchedulerState(tmp_path / "s.json"), ping=None, clock=lambda: now)
+        with pytest.raises(asyncio.CancelledError):
+            await s.run_job(job)
+        restarted = Scheduler([job], state=SchedulerState(tmp_path / "s.json"), ping=None, clock=lambda: now)
+        assert restarted.next_run(job, now) == expected
+
+
+async def test_success_clears_the_saved_failure(tmp_path):
+    now = _jst(2026, 12, 26, 8)
+
+    async def work() -> None:
+        return None
+
+    job = Job("panel", work, daily_at=time(8, 0), weekday=5, ping=False, max_retries=1)
+    await Scheduler([job], state=SchedulerState(tmp_path / "s.json"), ping=None, clock=lambda: now).run_job(job)
+    state = SchedulerState(tmp_path / "s.json")
+    assert state.failures() == {} and state.last_success("panel") == now

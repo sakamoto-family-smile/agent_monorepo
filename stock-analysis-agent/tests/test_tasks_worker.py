@@ -123,6 +123,22 @@ async def test_failure_at_limit_notifies(monkeypatch, _no_oidc):
     assert any("失敗" in p["text"] for p in _no_oidc.pushes)
 
 
+async def test_llm_error_notifies_without_retry(monkeypatch, _no_oidc):
+    """やり直すとまた課金されるので、1 回目でも再試行させない。"""
+
+    async def boom(deps, *, to, target):
+        raise tasks_route.AnalysisLLMError("budget exceeded")
+
+    monkeypatch.setattr(tasks_route, "run_and_deliver_analysis", boom)
+    resp = await tasks_route.analyze_task(
+        _FakeRequest({"user_id": "U_a", "target": "トヨタ"}),
+        authorization=None,
+        x_cloudtasks_taskretrycount=0,
+    )
+    assert resp["status"] == "failed_notified"
+    assert any("失敗" in p["text"] for p in _no_oidc.pushes)
+
+
 # ---------------------------------------------------------------------------
 # OIDC 検証 (_verify_oidc)
 # 他テストが config を reload するため、route が参照する settings を直接 patch する。

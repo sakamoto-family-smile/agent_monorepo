@@ -105,7 +105,9 @@ async def _run_members(
     for i, member in enumerate(pending):
         out_of_budget = False
         try:
-            report_id = await _run_one(runner, AnalysisRequest(query=member.ticker), make_context(member))
+            # 古い保存入力は PDF の変換に数秒かかるので、別スレッドで読む
+            context = await asyncio.to_thread(make_context, member)
+            report_id = await _run_one(runner, AnalysisRequest(query=member.ticker), context)
         except Exception as exc:
             logger.exception("%s analysis failed: %s", kind, member.ticker)
             report_id = None

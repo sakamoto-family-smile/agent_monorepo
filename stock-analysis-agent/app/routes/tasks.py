@@ -12,6 +12,8 @@
 リトライ:
 - 分析失敗時は Cloud Tasks の `X-CloudTasks-TaskRetryCount` を見て、上限未満なら
   500 を返して再試行させる。上限到達時はユーザにエラー通知して 200 (ack)。
+- LLM がエラーで終わったとき (費用の上限・予算切れなど) は、やり直すとまた課金されるので
+  再試行せず、すぐ通知する。
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import logging
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
 
+from agents.orchestrator import AnalysisLLMError
 from analytics_platform.observability.context import set_current_user_id
 from config import settings
 from services.line_client import get_line_bot_client
@@ -94,6 +97,10 @@ async def analyze_task(
     try:
         await run_and_deliver_analysis(deps, to=user_id, target=target)
         return {"status": "ok"}
+    except AnalysisLLMError as e:
+        logger.exception("analyze task ended with an LLM error for target=%s", target)
+        await push_analysis_failure(deps, to=user_id, target=target, reason=str(e))
+        return {"status": "failed_notified"}
     except Exception as e:
         attempt = x_cloudtasks_taskretrycount + 1  # 1-based
         if attempt < settings.tasks_max_attempts:
