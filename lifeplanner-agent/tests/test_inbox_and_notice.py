@@ -24,7 +24,7 @@ class PushClient:
         self.pushed: list[tuple[str, str]] = []
         self.broken_users: set[str] = set()
 
-    async def push_text(self, *, line_user_id: str, text: str) -> None:
+    async def push_text(self, *, line_user_id: str, text: str, quick_replies=()) -> None:
         if line_user_id in self.broken_users:
             raise RuntimeError(f"cannot push to {line_user_id}")
         self.pushed.append((line_user_id, text))

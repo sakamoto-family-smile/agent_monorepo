@@ -30,7 +30,7 @@ class StubLineBotClient:
     def parse_events(self, *, body: bytes, signature: str):
         return list(self.events_to_return)
 
-    async def reply_text(self, *, reply_token: str, text: str) -> None:
+    async def reply_text(self, *, reply_token: str, text: str, quick_replies=()) -> None:
         self.replies.append({"type": "text", "text": text})
 
     async def reply_flex(self, *, reply_token: str, alt_text: str, contents: dict) -> None:
@@ -44,6 +44,9 @@ class StubLineBotClient:
                 "contents": contents,
             }
         )
+
+    async def show_loading(self, *, line_user_id: str, seconds: int) -> None:
+        pass
 
     async def get_message_content(self, *, message_id: str) -> bytes:
         return b""

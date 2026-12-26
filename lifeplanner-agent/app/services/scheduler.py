@@ -1,9 +1,10 @@
-"""定期処理 (API のプロセスの中で 1 分おきに見る)。BACKUP_ENABLED か INBOX_ENABLED のとき動かす。
+"""定期処理 (API のプロセスの中で 1 分おきに見る)。BACKUP_ENABLED・INBOX_ENABLED・ANALYST_ENABLED のどれかのとき動かす。
 
 - INBOX_ENABLED なら inbox/ に置かれた CSV を取り込む (services/inbox.py)
 - 取り込みがしばらく無ければ、LINE で 1 回だけ知らせる (services/stale_notice.py)
-- BACKUP_ENABLED なら、毎日 BACKUP_HOUR (既定 3 時) 以降に、その日のバックアップがまだなければ作り、
-  古い処理済みイベントを消す。Mac mini が止まっていて過ぎた分は、起動後すぐに作る
+- 1 日 1 回、古い処理済みイベントと、30 日を過ぎた会話を消す (バックアップの成否によらない)
+- BACKUP_ENABLED なら、毎日 BACKUP_HOUR (既定 3 時) 以降に、その日のバックアップがまだなければ作る。
+  Mac mini が止まっていて過ぎた分は、起動後すぐに作る
 - HEALTHCHECK_PING_URL があれば 5 分おきに ping する (止まったら Healthchecks.io から知らせが来る)。
   バックアップや inbox の確認に失敗したら /fail に ping する
 """
@@ -18,6 +19,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import config
 import httpx
+from repositories.conversation import purge_conversations
 from repositories.processed_event import purge_processed_events
 from services import backup, database, stale_notice
 from services.inbox import InboxWatcher
@@ -31,6 +33,7 @@ PING_TIMEOUT = 10.0
 STALE_CHECK_HOUR = 9
 # LINE の再送はこれよりずっと早く終わる
 PROCESSED_EVENT_RETENTION = timedelta(days=7)
+CONVERSATION_RETENTION = timedelta(days=30)
 
 
 def _local_now() -> datetime:
@@ -43,6 +46,7 @@ class Scheduler:
     clock: Callable[[], datetime] = _local_now
     last_ping: datetime | None = None
     last_done: date | None = None
+    last_purge: date | None = None
     last_ok: bool = True
     inbox: InboxWatcher = field(default_factory=InboxWatcher)
     last_stale_check: date | None = None
@@ -59,19 +63,30 @@ class Scheduler:
         directory = backup.backup_dir()
         return directory is not None and backup.backup_path(directory, day).exists()
 
-    async def _maintain_if_due(self, now: datetime) -> bool:
-        if not self._is_due(now):
+    async def _purge_if_due(self, now: datetime) -> bool:
+        if self.last_purge == now.date():
             return True
         try:
-            # 再起動の直後や、後ろの処理だけのやり直しでは、同じ日の分を作り直さない
-            if not self._has_backup(now.date()):
-                await asyncio.to_thread(backup.run_backup, now.date())
             async with database.session_scope() as session:
                 await purge_processed_events(
                     session, now.astimezone(UTC) - PROCESSED_EVENT_RETENTION
                 )
+                await purge_conversations(session, now.astimezone(UTC) - CONVERSATION_RETENTION)
         except Exception:  # 知らせて、次の tick でやり直す
-            logger.exception("daily maintenance failed")
+            logger.exception("daily purge failed")
+            return False
+        self.last_purge = now.date()
+        return True
+
+    async def _backup_if_due(self, now: datetime) -> bool:
+        if not self._is_due(now):
+            return True
+        try:
+            # 再起動の直後には、同じ日の分を作り直さない
+            if not self._has_backup(now.date()):
+                await asyncio.to_thread(backup.run_backup, now.date())
+        except Exception:  # 知らせて、次の tick でやり直す
+            logger.exception("daily backup failed")
             return False
         self.last_done = now.date()
         return True
@@ -97,8 +112,9 @@ class Scheduler:
 
     async def tick(self) -> None:
         now = self.clock()
-        maintained = await self._maintain_if_due(now)
-        ok = await self._check_inbox() and maintained
+        # 古い会話を消してから写す
+        maintained = [await self._purge_if_due(now), await self._backup_if_due(now)]
+        ok = await self._check_inbox() and all(maintained)
         await self._notice_if_stale(now)
         # 失敗したとき・失敗から戻ったときは、5 分を待たずに知らせる
         changed = ok != self.last_ok

@@ -1,7 +1,7 @@
 # LLM gateway (PROPOSAL-0014)。秘密は config/*.env (git 管理外) にだけ置く。
 COMPOSE = docker compose --env-file config/gateway.env --env-file config/langfuse.env
 
-.PHONY: up down ps logs health key panel-key screen-key roster-key fujisawa-key fujisawa-etl-key vertex-sa vertex-rotate vertex-status eval-token eval-logs eval-summary
+.PHONY: up down ps logs health key panel-key screen-key roster-key household-key fujisawa-key fujisawa-etl-key vertex-sa vertex-rotate vertex-status eval-token eval-logs eval-summary
 
 up:
 	$(COMPOSE) up -d
@@ -41,6 +41,12 @@ screen-key:
 roster-key:
 	@python3 scripts/issue_key.py couple-roster-bot --models roster-ocr \
 		--budget 5 --rpm 5 $(if $(ENV_FILE),--env-file $(ENV_FILE))
+
+# lifeplanner-agent の家計の質問用のキー (PROPOSAL-0022)。household-analyst だけ、30 日 5 USD、20 回/分。例:
+#   make household-key ENV_FILE=../lifeplanner-agent/config/local.env
+household-key:
+	@python3 scripts/issue_key.py lifeplanner-agent --models household-analyst \
+		--budget 5 --rpm 20 $(if $(ENV_FILE),--env-file $(ENV_FILE))
 
 # fujisawa-info-bot 用のキー (Vertex AI の別名 fujisawa-* だけ)。30 日 20 USD、120 回/分。例:
 #   make fujisawa-key ENV_FILE=../fujisawa-info-bot/config/local.env

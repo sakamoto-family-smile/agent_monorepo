@@ -9,7 +9,8 @@ from datetime import UTC, date, datetime, timedelta
 import config
 import httpx
 import pytest
-from models.db import Base, ProcessedEvent
+from models.db import Base, ConversationMessage, Household, ProcessedEvent
+from repositories.conversation import add_exchange
 from services import backup, database
 from services.migrate import upgrade_sqlite
 from services.scheduler import Scheduler
@@ -220,3 +221,24 @@ async def test_scheduler_retries_a_failed_purge_without_a_new_backup(due_env, mo
     assert scheduler.last_ok is True
     assert outcomes == []
     assert backups == [DAY]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backup_works", [True, False])
+async def test_old_conversations_are_purged_whatever_the_backup_does(due_env, monkeypatch, backup_works):
+    def fail(day: date):
+        raise backup.BackupError("disk full")
+
+    monkeypatch.setattr(config.settings, "backup_enabled", not backup_works)
+    monkeypatch.setattr(backup, "run_backup", fail)
+    now = datetime(2026, 12, 25, 4, 0, tzinfo=UTC)
+    async with database.session_scope() as session:
+        session.add(Household(id="h", name="h"))
+        await session.flush()
+        await add_exchange(
+            session, household_id="h", line_user_id="u", question="q", answer="a", now=now - timedelta(days=31)
+        )
+        await session.commit()
+    await _scheduler([now]).tick()
+    async with database.session_scope() as session:
+        assert await session.scalar(select(func.count()).select_from(ConversationMessage)) == 0

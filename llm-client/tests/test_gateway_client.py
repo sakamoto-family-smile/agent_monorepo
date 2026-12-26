@@ -189,3 +189,93 @@ def test_constructor_requires_base_url_and_api_key():
         GatewayLLMClient(base_url="", api_key="k", model="m", max_tokens=1)
     with pytest.raises(ValueError, match="api_key"):
         GatewayLLMClient(base_url="http://x", api_key="", model="m", max_tokens=1)
+
+
+_TOOLS = [{"type": "function", "function": {"name": "total", "parameters": {"type": "object"}}}]
+
+
+def _tool_client(handler: Any, **kwargs: Any) -> GatewayLLMClient:
+    return GatewayLLMClient(
+        base_url="http://litellm:4000",
+        api_key="sk-virtual",
+        model="household-analyst",
+        max_tokens=256,
+        transport=httpx.MockTransport(handler),
+        **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_complete_with_tools_returns_calls_and_untouched_message():
+    message = {
+        "role": "assistant",
+        "tool_calls": [
+            {
+                "id": "call_1__thought__abc",
+                "type": "function",
+                "function": {"name": "total", "arguments": '{"month": "2026-11"}'},
+                "provider_specific_fields": {"thought_signature": "abc"},
+            }
+        ],
+    }
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        body = _ok_body()
+        body["choices"][0] = {"index": 0, "message": message, "finish_reason": "tool_calls"}
+        return httpx.Response(200, json=body)
+
+    messages = [{"role": "user", "content": "先月は?"}]
+    turn = await _tool_client(
+        handler, extra_headers={"x-litellm-enable-message-redaction": "true", "Authorization": "x"}
+    ).complete_with_tools(messages=messages, tools=_TOOLS)
+
+    assert turn.message == message
+    assert turn.text == ""
+    assert turn.stop_reason == "tool_calls"
+    assert turn.usage.input_tokens == 12
+    call = turn.tool_calls[0]
+    assert (call.id, call.name, call.arguments) == ("call_1__thought__abc", "total", '{"month": "2026-11"}')
+    assert seen[0].headers["x-litellm-enable-message-redaction"] == "true"
+    assert seen[0].headers["Authorization"] == "Bearer sk-virtual"
+    assert json.loads(seen[0].content) == {
+        "model": "household-analyst",
+        "messages": messages,
+        "tools": _TOOLS,
+        "max_tokens": 256,
+    }
+
+
+@pytest.mark.asyncio
+async def test_complete_with_tools_returns_plain_answer():
+    turn = await _tool_client(lambda r: httpx.Response(200, json=_ok_body("合計は 100 円"))).complete_with_tools(
+        messages=[{"role": "user", "content": "?"}], tools=_TOOLS
+    )
+    assert turn.tool_calls == ()
+    assert turn.text == "合計は 100 円"
+
+
+@pytest.mark.asyncio
+async def test_complete_with_tools_rejects_malformed_tool_calls():
+    body = _ok_body()
+    body["choices"][0]["message"] = {"role": "assistant", "tool_calls": [{"id": "x"}]}
+    with pytest.raises(GatewayError, match="malformed"):
+        await _tool_client(lambda r: httpx.Response(200, json=body)).complete_with_tools(
+            messages=[{"role": "user", "content": "?"}], tools=_TOOLS
+        )
+
+
+@pytest.mark.asyncio
+async def test_error_body_can_be_left_out_of_the_exception():
+    events: list[Any] = []
+    client = _tool_client(
+        lambda r: httpx.Response(400, text="bad request: スーパー購入 3500 円"),
+        include_error_body=False,
+        on_call=events.append,
+    )
+    with pytest.raises(GatewayError) as e:
+        await client.complete_with_tools(messages=[{"role": "user", "content": "?"}], tools=_TOOLS)
+    assert e.value.status_code == 400
+    assert str(e.value) == "LLM gateway returned 400"
+    assert str(events[0]["error"]) == "LLM gateway returned 400"

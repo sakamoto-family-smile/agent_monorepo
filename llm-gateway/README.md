@@ -5,7 +5,7 @@ LiteLLM Proxy と Langfuse をローカルの docker compose で動かす (GCP �
 
 | 部品 | 中身 | 公開先 |
 |---|---|---|
-| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` / `stock-eval-light` (評価の補助の軽いモデル) / `stock-screen` / `roster-ocr` / `fujisawa-embedding` / `fujisawa-answer` (Vertex AI) | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
+| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` / `stock-eval-light` (評価の補助の軽いモデル) / `stock-screen` / `roster-ocr` / `fujisawa-embedding` / `fujisawa-answer` / `household-analyst` (Vertex AI) | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
 | `litellm-db` | gateway 用の Postgres (バーチャルキー・予算・利用額) | compose 内のみ |
 | `llm-eval` | 評価サービス ([PROPOSAL-0018](../docs/PROPOSALS/0018-stock-report-eval-drift.md))。`eval/` | compose 内と `llm-gateway-agents` (外には出さない) |
 | Langfuse | 公式 compose (`langfuse/upstream-docker-compose.yml`, v4.76.0) + `langfuse/override.yml` | 画面 `127.0.0.1:3000` |
@@ -46,12 +46,32 @@ make screen-key ENV_FILE=../stock-analysis-agent/config/local.env
 ```
 
 couple-roster-bot の写真の読み取り ([PROPOSAL-0021](../docs/PROPOSALS/0021-couple-roster-bot.md) PR5) は、別名 `roster-ocr` だけを呼ぶキーを使う。
-`LLM_GATEWAY_KEY` に書き込まれる (30 日 5 USD、5 回/分)。写真と読み取った名前・住所を Langfuse に残さないよう、
-呼び出しのたびに `x-litellm-disable-callbacks: langfuse_otel` と `x-litellm-enable-message-redaction: true` を送る。
+`LLM_GATEWAY_KEY` に書き込まれる (30 日 5 USD、5 回/分)。写真と読み取った名前・住所は Langfuse に残さない (次の節)。
 
 ```bash
 make roster-key ENV_FILE=../couple-roster-bot/config/local.env
 ```
+
+lifeplanner-agent の家計の質問 ([PROPOSAL-0022](../docs/PROPOSALS/0022-household-finance-analyst.md)) は、別名 `household-analyst` だけを呼ぶキーを使う。
+`LLM_GATEWAY_KEY` に書き込まれる (30 日 5 USD、20 回/分)。質問と家計の明細は Langfuse に残さない (次の節)。
+
+```bash
+make household-key ENV_FILE=../lifeplanner-agent/config/local.env
+```
+
+## 本文を Langfuse に残さない
+
+個人の情報を送る呼び出し (`roster-ocr` / `household-analyst`) は、次の 2 つを **両方** そろえて本文を残さないようにする。
+
+1. 呼び出しのたびに `x-litellm-enable-message-redaction: true` を送る (1 本目の span の入出力を伏せる)
+2. litellm の環境変数 `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT` (`docker-compose.yml` に設定済み)。
+   これが無いと、2 本目の span `raw_gen_ai_request` に質問・答えがそのまま載る
+
+- 利用量・費用・時間は残る。ヘッダを付けない呼び出しの入出力も、今までどおり残る
+- `x-litellm-disable-callbacks` は LiteLLM の有償版だけの機能で、無償版では黙って無視される。これには頼らない
+- **エラーのときは残ることがある**: 送った履歴の形が壊れているときなど、LiteLLM の例外文に本文の一部が入り、Langfuse とコンテナのログに載る。
+  呼ぶ側は、道具の呼び出し 1 つごとに結果を 1 つ返した形の正しい履歴だけを送り、道具の定義に個人の情報を書かない
+- LiteLLM を上げたら、架空の本文で呼び、Langfuse に残らないことを確かめ直す
 
 ## Vertex AI
 
@@ -62,11 +82,12 @@ Vertex の認証は litellm コンテナにだけ置く、Vertex 専用のサー
 |---|---|---|
 | `fujisawa-embedding` | `vertex_ai/gemini-embedding-001` (768 次元、task_type なし) | fujisawa-platform の ETL、fujisawa-info-bot の検索 |
 | `fujisawa-answer` | `vertex_ai/gemini-3.5-flash` (思考は最小) | fujisawa-info-bot の回答と、検索対象かどうかの判定 |
+| `household-analyst` | `vertex_ai/gemini-3.5-flash` (思考は低) | lifeplanner-agent の家計の質問 (道具の呼び出しあり) |
 
 - `fujisawa-embedding` は pgvector に入っているベクトルと同じモデル・同じ呼び方 (task_type を付けない) にしてある。替えると全件の埋め込み直しが要る
 - `fujisawa-answer` を替えるときは `litellm/config.yaml` の `model` を替える (アプリは別名のまま)。`reasoning_effort` は Gemini 用なので、Claude にするなら外す。
   定額プランの `anthropic/...` には向けられない (トークンを送るのは Claude Code の CLI で、fujisawa-info-bot はバーチャルキーだけで呼ぶ)
-- 鍵は `config/vertex/vertex-sa.json` (git 管理外、600) に置き、litellm に読み取り専用で渡す。鍵が無くても gateway は起動し、`fujisawa-*` の呼び出しだけが失敗する
+- 鍵は `config/vertex/vertex-sa.json` (git 管理外、600) に置き、litellm に読み取り専用で渡す。鍵が無くても gateway は起動し、Vertex の別名の呼び出しだけが失敗する
 
 ### 権限を絞る
 

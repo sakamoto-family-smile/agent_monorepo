@@ -29,6 +29,9 @@ services:
       DATA_DIR: /data
       MF_CSV_DIR: /data/mf_csv
       ANALYTICS_DATA_DIR: /data/analytics
+      # 家計の API は認証を持たず、同じ Mac のほかのコンテナからも 127.0.0.1 経由で届くので、閉じておく。
+      # 手元から使うときだけ LIFEPLANNER_API_ENABLED=true make local-up-private
+      HOUSEHOLD_API_ENABLED: ${LIFEPLANNER_API_ENABLED:-false}
     # データの所有者と揃える (make が HOST_UID/HOST_GID を渡す)
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     # 手元からの確認用に localhost にだけ出す (LAN には出さない)。外部公開は tailscale が担う
@@ -47,6 +50,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 256
+    # 家計の質問 (ANALYST_ENABLED) は、ホストの 127.0.0.1:4000 に出ている llm-gateway を呼ぶ。
+    # ほかのエージェントから届かないよう、共有のネットワーク (llm-gateway-agents) には入らない
     logging:
       driver: json-file
       options:

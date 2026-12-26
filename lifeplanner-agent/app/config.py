@@ -48,6 +48,8 @@ class Settings:
     app_env: str = os.getenv("APP_ENV", "local")
     # Webhook 以外の API を開く Host (services/host_guard.py)
     allowed_hosts: frozenset[str] = parse_allowed_hosts(os.getenv("ALLOWED_HOSTS", ""))
+    # false なら Webhook と /health だけを開く (Mac mini での常駐)
+    household_api_enabled: bool = os.getenv("HOUSEHOLD_API_ENABLED", "true").lower() == "true"
     log_level: str = os.getenv("LOG_LEVEL", "info")
 
     data_dir: str = os.getenv("DATA_DIR", "data")
@@ -106,6 +108,13 @@ class Settings:
     inbox_enabled: bool = os.getenv("INBOX_ENABLED", "false").lower() == "true"
     # 最後の取り込みからこの日数たったら、LINE で 1 回だけ知らせる。0 なら知らせない
     stale_notice_days: int = _int_env("STALE_NOTICE_DAYS", 35, 0, 365)
+
+    # ── LINE での自然文の質問 (PROPOSAL-0022、services/analyst/) ──
+    # true なら、コマンドでない文を家計の質問として LLM gateway 経由で答える
+    analyst_enabled: bool = os.getenv("ANALYST_ENABLED", "false").lower() == "true"
+    llm_gateway_url: str = os.getenv("LLM_GATEWAY_URL", "").strip()
+    llm_gateway_key: str = os.getenv("LLM_GATEWAY_KEY", "").strip()
+    llm_gateway_model: str = os.getenv("LLM_GATEWAY_MODEL", "").strip() or "household-analyst"
 
     # ── 分析基盤 (analytics-platform) 連携 ──
     analytics_enabled: bool = os.getenv("ANALYTICS_ENABLED", "true").lower() == "true"
