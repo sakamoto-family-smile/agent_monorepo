@@ -21,6 +21,7 @@ from tests.fixtures.build_sample_csv import build_csv
 
 HH = "family"
 APRIL = "収入・支出詳細_2026-04-01_2026-04-30.csv"
+YEAR = "収入・支出詳細_2026.csv"
 START, END = date(2026, 4, 1), date(2026, 4, 30)
 
 
@@ -259,6 +260,11 @@ def test_too_large_csv_is_refused(monkeypatch):
         (APRIL, Period(START, END)),
         ("収入・支出詳細_2026-04-01_2026-04-30 (1).csv", Period(START, END)),
         ("収入・支出詳細_2026-13-01_2026-13-30.csv", None),
+        ("収入・支出詳細_2026.csv", Period(date(2026, 1, 1), date(2026, 12, 31))),
+        ("収入・支出詳細_2026 (1).csv", Period(date(2026, 1, 1), date(2026, 12, 31))),
+        ("収入・支出詳細_2026-04.csv", None),
+        ("収入・支出詳細_20260401.csv", None),
+        ("収入・支出詳細_0000.csv", None),
         ("mf.csv", None),
     ],
 )
@@ -281,6 +287,34 @@ async def test_texts(session):
     assert "取り込み 確定" in format_outcome(await _import(session, _rows(1)))
     half = await _import(session, [_row("z", 日付="2026/05/01")], "x_2026-05-01_2026-05-15.csv")
     assert format_outcome(half).startswith("2026/05/01〜2026/05/15 分を取り込みました")
+
+
+def _year_rows(per_month: int = 10, months: int = 12) -> list[dict[str, str]]:
+    return [
+        _row(f"{month}-{i}", 日付=f"2026/{month:02d}/10")
+        for month in range(1, months + 1)
+        for i in range(per_month)
+    ]
+
+
+async def test_year_csv_removes_rows_deleted_in_me(session):
+    await _import(session, _rows(3))
+    outcome = await _import(session, _rows(2), YEAR)
+    assert (outcome.status, outcome.removed) == ("applied", 1)
+    assert format_outcome(outcome) == "2026年分を取り込みました。新規 0・更新 0・取り消し 1"
+
+
+async def test_year_csv_missing_a_whole_month_is_held(session):
+    """1 年の 20% に満たなくても、丸ごと欠けた月があれば止める。"""
+    await _import(session, _year_rows(), YEAR)
+    outcome = await _import(session, _year_rows(months=11), YEAR)
+    assert (outcome.status, outcome.removed) == ("held", 10)
+
+
+async def test_year_csv_with_a_few_removals_in_each_month_is_applied(session):
+    await _import(session, _year_rows(), YEAR)
+    outcome = await _import(session, _year_rows(per_month=9), YEAR)
+    assert (outcome.status, outcome.removed) == ("applied", 12)
 
 
 async def test_resending_the_last_applied_csv_discards_the_held_one(session):
