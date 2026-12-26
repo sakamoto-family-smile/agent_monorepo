@@ -141,7 +141,7 @@ Claude Code の設定 `modelOverrides` で別名を既知のモデルに対応�
 
 ### ClickHouse のメモリと診断ログ
 
-- 上限は 4GB (`langfuse/override.yml`)。足りなくなると Langfuse の画面や API が 422 を返し、記録が欠ける。
+- 上限は 6GB (`langfuse/override.yml`)。足りなくなると Langfuse の画面や API が 422 を返し、記録が欠ける。
   `docker logs --since 1h llm-gateway-langfuse-worker-1 2>&1 | grep -ci "memory limit"` が 0 でなければ疑う。
 - ClickHouse 自身の診断ログ (`system.trace_log` など) は止めてある (`langfuse/clickhouse/system-logs.xml`)。
   `query_log` は Langfuse が読むので 30 日、`error_log` は 7 日残す。
