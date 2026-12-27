@@ -23,7 +23,8 @@ class _Server(uvicorn.Server):
 @contextlib.asynccontextmanager
 async def serve(app: ASGIApp, *, port: int) -> AsyncIterator[int]:
     """app を port で受ける。ポートが使えなければ OSError。"""
-    listener = socket.create_server(("0.0.0.0", port))  # noqa: S104 コンテナの中だけに開く
+    # 隣の Tailscale のコンテナから届くように開く。ホストには出さない (compose の ports に書かない)
+    listener = socket.create_server(("0.0.0.0", port))  # noqa: S104  # nosec B104
     server = _Server(
         uvicorn.Config(
             app,
