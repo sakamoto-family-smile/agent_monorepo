@@ -14,8 +14,8 @@ from pathlib import Path
 
 import config
 from services import database
-from services.import_service import MAX_CSV_BYTES, import_csv
-from services.import_text import format_outcome
+from services.csv_intake import receive_csv
+from services.import_service import MAX_CSV_BYTES
 from services.line_push import push_to_household
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ async def _import_file(path: Path, size: int) -> None:
         if size > MAX_CSV_BYTES:
             raise ValueError("ファイルが大きすぎます (5MB まで)")
         async with database.session_scope() as session:
-            outcome = await import_csv(
+            text = await receive_csv(
                 session,
                 config.settings.line_household_id,
                 path.read_bytes(),
@@ -72,7 +72,7 @@ async def _import_file(path: Path, size: int) -> None:
         await push_to_household(f"inbox の CSV を取り込めませんでした: {e}")
         return
     path.unlink()
-    await push_to_household(format_outcome(outcome))
+    await push_to_household(text)
 
 
 @dataclass

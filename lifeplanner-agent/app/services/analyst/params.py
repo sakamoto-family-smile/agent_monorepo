@@ -110,6 +110,14 @@ class NetWorthParams(ToolParams):
     as_of: date = Field(description="この日の時点 YYYY-MM-DD")
 
 
+class RecordAnswerParams(ToolParams):
+    meaning: Literal["sold", "fell", "moved", "display", "income", "spent", "other", "unknown"] = Field(
+        description="家族の答えの意味。sold=資産を売ったお金 (強制売却も)、fell=値下がり、"
+        "moved=別の口座や資産に移した、display=連携や表示の都合、income=臨時の収入、"
+        "spent=買い物や支払い、other=そのほか (聞いたことへの「違う」も)、unknown=わからない"
+    )
+
+
 class NoParams(ToolParams):
     pass
 

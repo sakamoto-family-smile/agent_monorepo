@@ -196,6 +196,7 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `/networth [YYYY-MM-DD]` | 純資産 + 種別別内訳 (Phase 4 / PR 2) |
 | `/anomalies [YYYY-MM]` | 3σ 異常検知 (Phase 4 / PR 2) |
 | CSV ファイル送信 | 世帯に取り込み (MF ME CSV, 5MB まで)。ファイル名は変えずに送る (§0.11) |
+| 「資産推移」の CSV を送信 | 資産の種類ごとの残高を取り込み (§0.11) |
 | `取り込み 確定` | 取り消しが多くて止めた取り込みを反映 |
 
 `/summarize` と `/compare` は、LLM の鍵を設定していないと模擬の文章を返す。
@@ -259,8 +260,9 @@ Mac mini の常駐 (§0.11) では要らない。許可リストの人は最初�
 | `business_event` (action=`scenario_simulated`) | `POST /api/scenarios/{id}/simulate` 成功時 | `horizon_years` / `total_net_worth_end` / `total_take_home` |
 | `business_event` (action=`chat_completed`) | `POST /api/chat` 成功時 | `intent` / `scenario_count` / `narrative_chars` / `had_question` |
 | `business_event` (action=`csv_imported`) | CSV の取り込み時 (API・LINE・inbox・確定) | `source` / `status` / `imported` / `inserted` / `updated` / `removed` |
+| `business_event` (action=`asset_csv_imported`) | 「資産推移」の CSV の取り込み時 | `source` / `inserted` / `updated` / `unchanged` (日数) |
 | `business_event` (action=`webhook_processed`) | `POST /api/line/webhook` 完了時 | `received` / `handled` / `duplicate` / `failed` |
-| `business_event` (domain=`household_qa`、action=`answered` など) | LINE の質問に答えたとき | `outcome` / `tools` (道具の名前) / `llm_calls` / `rejected` / `elapsed_ms`。質問・答え・金額は入れない |
+| `business_event` (domain=`household_qa`、action=`answered` など) | LINE の質問に答えたとき | `outcome` / `tools` (道具の名前) / `asked` (家族に聞いたことの種類) / `llm_calls` / `rejected` / `elapsed_ms`。質問・答え・金額は入れない |
 | `business_event` (action=`liff_login`) | `POST /api/line/liff-login` 成功時 | `already_linked` |
 | `security_event` (check_type=`line_allowlist:*`) | 許可リストに無い人からの Webhook・LIFF ログイン | `action_taken`=`blocked`、`user_id` は userId のハッシュ |
 | `llm_call` | `AnthropicLLMClient.complete` / `VertexAnthropicLLMClient.complete` ごと | `llm_provider` / `llm_model` / `input_tokens` / `output_tokens` / `cache_read_tokens` / `latency_ms` |
@@ -396,6 +398,14 @@ ME の「収入・支出詳細」の CSV を、**ファイル名を変えずに*
 - 原本は `data/local/archive/` に残す。inbox のファイルは取り込めたら消し、読めなかったら `inbox/failed/` に移す。
 - 35 日取り込みが無いと、LINE で一度だけ知らせる。
 
+#### 資産推移
+
+ME の Web 版の「資産推移」(`moneyforward.com/bs/history`) の CSV も、同じように送るか inbox に置けば、見出しで見分けて取り込む。
+
+- 月次の CSV には過去の月末と今月の毎日の残高が入っているので、月に 1 回送れば足りる。日ごとの CSV があると、途中の急な動きも見つけられる。
+- CSV にある日だけを入れ替える。合計と内訳が合わない行や途中で切れた行があれば、全体を取り込まない。
+- 入っているのは資産だけで、住宅ローンなどの負債は入っていない。
+
 ### 家計の質問
 
 「先月の食費は?」「前の月より増えたのは何?」のように、LINE でふつうの文を送ると答える。使う前に llm-gateway を用意する。
@@ -411,11 +421,20 @@ make local-up
   ほかのエージェントから届かないよう、共有のネットワーク `llm-gateway-agents` には入らない。
 - 質問・直近の会話 (30 分・10 往復まで) と、集計の結果・明細の一部 (日付・店名・金額・分類、最大 30 件) を Vertex AI の Gemini に送る。
   口座名・メモ・ME の ID は送らない。会話は DB に 30 日残して消す。
+- 資産の種類ごとの残高と、家族が質問に答えた文も送る。
 - 計算は道具 (`app/services/analyst/tools.py`) が行う。答えの数字が道具の結果に無ければ 1 回だけ書き直させ、
   それでも合わなければ集計表をそのまま送る。照合するのは数字だけで、増減の向きや原因の説明までは確かめない。
 - 末尾の「調べた条件」と「データ: ◯日まで」はプログラムが付ける。取り込んでいない期間は 0 円とせず「まだ取り込まれていない」と答える。
 
-モデルや指示文を替えたら、架空の家計データへの 30 問で確かめる (実データは使わない。1 回 約 0.4 USD)。
+「この 1 年で資産が減った理由は?」のように聞くと、資産の増減を収支・年金など・残り (投資の値動きなど) に分けて答える。
+数字だけではわからない動きがあれば、答えの最後に 1 つだけ家族に質問する。
+
+- 聞くのは、預金以外の資産が 1 日で 30 万円以上かつ 20% 以上減って、ほかの資産に現れていないときと、10 万円以上の未分類の入出金があるとき。
+- ボタンでも文でも答えられる。答えは `household_questions` に残り、次の分析に使う (資産を売ったお金は収入から除く、など)。
+  「わからない」と答えたものは、もう聞かない。質問への答えは 7 日間受け付け、答えたあと 30 分は言い直せる。
+- 覚えたときは、答えの末尾に「覚えたこと」を必ず出す。ME の明細や残高は書き換えない。
+
+モデルや指示文を替えたら、架空の家計データへの 34 問で確かめる (実データは使わない。1 回 約 0.4 USD)。
 
 ```bash
 LLM_GATEWAY_URL=http://127.0.0.1:4000 LLM_GATEWAY_KEY=<キー> uv run python scripts/eval_analyst.py [--only 1,5] [--verbose]

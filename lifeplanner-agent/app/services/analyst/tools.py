@@ -9,12 +9,15 @@ from __future__ import annotations
 import json
 import unicodedata
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import date, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from models.db import HouseholdQuestion
 from pydantic import ValidationError
-from services.analyst import tables
+from repositories.asset_history import load_history
+from repositories.household_question import save_answer
+from services.analyst import asset_change, tables
 from services.analyst.coverage import Coverage, ImportedDays, Span
 from services.analyst.grounding import extract_claims, find_contacts
 from services.analyst.params import (
@@ -26,9 +29,11 @@ from services.analyst.params import (
     NetWorthParams,
     NoParams,
     PeriodParams,
+    RecordAnswerParams,
     SearchParams,
     ToolParams,
 )
+from services.analyst.questions import MEANINGS, Question, describe, possible_meaning
 from services.analyst.records import (
     WEEKDAYS,
     Record,
@@ -48,6 +53,7 @@ _EXPENSE_TYPE_NAMES = {"fixed": "固定費", "variable": "変動費"}
 _NO_MATCH_NOTE = "条件に合う明細は無い。店名や分類の書き方が違う可能性がある"
 _NOT_IMPORTED_NOTE = "この期間のデータは取り込まれていない。0 円ではなく、未取り込みと答える"
 CLARIFY = "ask_clarification"
+RECORD = "record_answer"
 
 
 class ToolError(ValueError):
@@ -60,6 +66,8 @@ class ToolContext:
     household_id: str
     today: date
     imported: ImportedDays
+    asked: HouseholdQuestion | None = None  # この人に最後に聞いたこと
+    message: str = ""  # この人の今の発言
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,8 @@ class ToolResult:
     data: dict[str, Any]
     condition: str = ""  # 答えの末尾に付ける、実際に使った条件
     table: str = ""  # 文章にできなかったときに代わりに送る表
+    question: Question | None = None  # 答えの最後に家族へ聞くこと
+    recorded: str = ""  # 覚えたこと。答えの末尾に必ず付ける
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +426,61 @@ async def _anomalies(ctx: ToolContext, params: AnomalyParams) -> ToolResult:
     return ToolResult("detect_anomalies", data, condition, tables.anomalies(data))
 
 
+async def _asset_change(ctx: ToolContext, params: PeriodParams) -> ToolResult:
+    name = "explain_asset_change"
+    found = await asset_change.analyze(
+        ctx.session, ctx.household_id, ctx.imported, params.start_date, params.end_date
+    )
+    if found is None:
+        condition = _describe(Span(params.start_date, params.end_date))
+        note = "この期間の資産の残高が取り込まれていない。ME の「資産推移」の CSV を送ると調べられると伝える"
+        return ToolResult(name, {"note": note}, condition, tables.no_assets(condition))
+    data = found.data | {"coverage": _coverage_data(ctx.imported.coverage(found.span))}
+    condition = f"{data['start_balance_date']} と {data['end_balance_date']} の資産の残高"
+    period = Span(params.start_date, params.end_date)
+    question = replace(found.question, period=period) if found.question else None
+    return ToolResult(name, data, condition, tables.asset_change(data), question=question)
+
+
+async def _record_answer(ctx: ToolContext, params: RecordAnswerParams) -> ToolResult:
+    """最後に聞いたことへの答えだけを覚える。どの質問への答えかは LLM に選ばせない。"""
+    if ctx.asked is None:
+        raise ToolError("いま答えを待っている質問は無い")
+    meaning = possible_meaning(ctx.asked.kind, params.meaning)
+    await save_answer(
+        ctx.session, ctx.asked, meaning=meaning, note=ctx.message, now=datetime.now(UTC)
+    )
+    what = describe(ctx.asked.kind, ctx.asked.day, ctx.asked.asset_type)
+    recorded = f"{what}: {MEANINGS[meaning]}"
+    data = {"recorded": recorded, "note": "覚えた。次の explain_asset_change の結果に反映される"}
+    return ToolResult(RECORD, data, table=f"覚えました。{recorded}", recorded=recorded)
+
+
+async def _imported_assets(ctx: ToolContext, as_of: date) -> ToolResult | None:
+    """ME の資産推移から出す。その日までの残高が無ければ None。"""
+    history = await load_history(ctx.session, ctx.household_id)
+    day = max((d for d in history if d <= as_of), default=None)
+    if day is None:
+        return None
+    assets = sum(history[day].values())
+    data: dict[str, Any] = {
+        "as_of": day.isoformat(),
+        "assets_yen": assets,
+        "assets_by_kind": [{"kind": k, "amount_yen": v} for k, v in history[day].items()],
+    }
+    registered = await compute_networth(ctx.session, ctx.household_id, as_of=as_of)
+    liabilities = int(registered.current.total_liabilities)
+    if registered.by_kind_liabilities:
+        data |= {"liabilities_yen": liabilities, "net_worth_yen": assets - liabilities}
+    else:
+        data["note"] = "ローンなどの負債は登録されていないので、純資産ではなく資産の合計として答える"
+    return ToolResult("get_net_worth", data, f"{day} の資産の残高", tables.net_worth(data))
+
+
 async def _net_worth(ctx: ToolContext, params: NetWorthParams) -> ToolResult:
+    imported = await _imported_assets(ctx, params.as_of)
+    if imported is not None:
+        return imported
     condition = f"{params.as_of} 時点で登録されている資産と負債"
     summary = await compute_networth(ctx.session, ctx.household_id, as_of=params.as_of)
     if not (summary.by_kind_assets or summary.by_kind_liabilities):
@@ -485,7 +549,16 @@ _TOOLS: dict[str, _Tool] = {
         "明細を店名・分類・金額で探す。大きな買い物や、特定の店の利用を調べるときに使う", SearchParams, _search
     ),
     "detect_anomalies": _Tool("その月に、いつもより大きく増えた分類を探す", AnomalyParams, _anomalies),
-    "get_net_worth": _Tool("登録されている資産・負債と純資産を出す", NetWorthParams, _net_worth),
+    "get_net_worth": _Tool("ある日の資産の合計と種類ごとの残高、負債、純資産を出す", NetWorthParams, _net_worth),
+    "explain_asset_change": _Tool(
+        "期間に資産が増えた・減った要因を、収支・投資などに分けて出す。大きな支出、種類ごとの増減、"
+        "まだわからない動きも返す。資産の増減や、その要因を聞かれたら必ずこれを使う",
+        PeriodParams,
+        _asset_change,
+    ),
+    RECORD: _Tool(
+        "あなたが家族に聞いたことへの答えを覚える。今の発言がその答えのときだけ使う", RecordAnswerParams, _record_answer
+    ),
     "list_categories": _Tool(
         "実際に使われている大項目・中項目の名前と、取り込み済みの期間を返す", NoParams, _list_categories
     ),
@@ -508,8 +581,8 @@ def _strip_titles(schema: Any) -> Any:
     return schema
 
 
-def tool_schemas() -> list[dict[str, Any]]:
-    """OpenAI 形式の道具の定義。"""
+def tool_schemas(*, can_record: bool) -> list[dict[str, Any]]:
+    """OpenAI 形式の道具の定義。覚える道具は、答えを待っているときだけ見せる。"""
     return [
         {
             "type": "function",
@@ -520,6 +593,7 @@ def tool_schemas() -> list[dict[str, Any]]:
             },
         }
         for name, tool in _TOOLS.items()
+        if can_record or name != RECORD
     ]
 
 

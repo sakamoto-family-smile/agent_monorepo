@@ -16,7 +16,8 @@ from models.db import LineUserLink
 from repositories.scenario import get_scenario_for_household, list_scenarios
 from services.analyst.gateway import get_analyst_llm
 from services.anomalies import detect_anomalies
-from services.import_service import MAX_CSV_BYTES, confirm_held, import_csv
+from services.csv_intake import receive_csv
+from services.import_service import MAX_CSV_BYTES, confirm_held
 from services.import_text import format_outcome, is_confirm_text
 from services.line_access import ensure_shared_link
 from services.line_analyst import reply_to_question
@@ -500,14 +501,13 @@ async def _handle_file(event: LineFileEvent, deps: HandlerDeps) -> None:
     content = await deps.line_client.get_message_content(message_id=event.message_id)
 
     try:
-        outcome = await import_csv(
+        text = await receive_csv(
             deps.session,
             link.household_id,
             content,
             file_name=event.file_name,
             source="line",
         )
-        text = format_outcome(outcome)
     except ValueError as e:
         text = f"CSV の解析に失敗しました: {e}"
     await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
