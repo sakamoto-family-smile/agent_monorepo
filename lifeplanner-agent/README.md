@@ -367,6 +367,8 @@ curl http://127.0.0.1:8004/health
 make local-up            # Funnel も起動
 ```
 
+LINE の値は iPhone からも入れられる ([`secret-form`](../secret-form/README.md) の `household`)。
+
 起動したら、LINE Developers の Webhook URL に `https://lifeplanner.<tailnet>.ts.net/api/line/webhook` を登録して「検証」を押し、
 「Webhook の利用」をオンにする。LINE 公式アカウント側の応答メッセージはオフにする。
 
