@@ -31,6 +31,19 @@ def parse_allowed_hosts(raw: str) -> frozenset[str]:
     return frozenset({"localhost", "127.0.0.1"} | extra)
 
 
+def parse_web_users(raw: str) -> frozenset[str]:
+    """グラフのページを見てよい Tailscale のログイン名 (カンマ区切り)。大文字と小文字は区別しない。"""
+    return frozenset(login.strip().lower() for login in raw.split(",") if login.strip())
+
+
+def parse_web_url(raw: str) -> str:
+    """LINE のボタンから開くページの URL。末尾の / は取る。"""
+    url = raw.strip().rstrip("/")
+    if url and not url.startswith("https://"):
+        raise ConfigError("WEB_URL は https:// で始まる URL です")
+    return url
+
+
 def _int_env(name: str, default: int, low: int, high: int) -> int:
     raw = os.getenv(name, "").strip()
     if not raw:
@@ -117,6 +130,16 @@ class Settings:
     # 答えるモデル。gemini (Vertex AI) か claude (定額プラン。CLAUDE_CODE_OAUTH_TOKEN が要る)
     analyst_backend: str = os.getenv("ANALYST_BACKEND", "").strip().lower() or "gemini"
     claude_code_oauth_token: str = os.getenv("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
+
+    # ── グラフのページ (PROPOSAL-0022 4.4.6、private_web/ と household_page/) ──
+    # ページだけを受けるポート。0 なら出さない。認証は Tailscale が付けるヘッダなので、ホストには出さないこと
+    web_port: int = _int_env("WEB_PORT", 0, 0, 65535)
+    # 見てよい Tailscale のログイン名。空なら誰にも見せない
+    web_allowed_users: frozenset[str] = parse_web_users(os.getenv("WEB_ALLOWED_USERS", ""))
+    # 入れると、LINE の返信を短くして「グラフで見る」ボタンを付ける
+    web_url: str = parse_web_url(os.getenv("WEB_URL", ""))
+    # 公式アカウントのベーシック ID (@ から)。入れると、ページから質問の文を入れた状態でトークを開ける
+    line_bot_basic_id: str = os.getenv("LINE_BOT_BASIC_ID", "").strip()
 
     # ── 分析基盤 (analytics-platform) 連携 ──
     analytics_enabled: bool = os.getenv("ANALYTICS_ENABLED", "true").lower() == "true"

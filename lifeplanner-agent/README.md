@@ -157,6 +157,10 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY` | - | 質問に使う llm-gateway の URL と専用のキー |
 | `ANALYST_BACKEND` | `gemini` | 答えるモデル。`gemini` (Vertex AI) か `claude` (定額プラン) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | - | `claude` のときに使う、定額プランのトークン |
+| `WEB_PORT` | `0` | グラフのページを受けるポート (`0` で出さない。常駐の compose では `8081`)。**ホストに出さない** |
+| `WEB_ALLOWED_USERS` | (空) | ページを見てよい人の Tailscale のログイン名 (カンマ区切り)。**空なら誰にも見せない** |
+| `WEB_URL` | - | ページの URL。入れると LINE の返信が短くなり「グラフで見る」ボタンが付く |
+| `LINE_BOT_BASIC_ID` | - | 公式アカウントのベーシック ID。入れるとページの「LINEで答える」からトークを開ける |
 | `HEALTHCHECK_PING_URL` | - | Healthchecks.io などの ping URL (任意) |
 | `LIFF_ID` | - | LIFF アプリ ID (`12345-abcdefg` 形式)。未設定なら `/liff/link.html` と `/api/line/liff-login` が 503 |
 | `LINE_LOGIN_CHANNEL_ID` | - | LINE Login チャネル ID (ID トークンの `aud` 検証用)。`/api/line/liff-login` 必須 |
@@ -440,6 +444,28 @@ make local-up
 - ボタンでも文でも答えられる。答えは `household_questions` に残り、次の分析に使う (資産を売ったお金は収入から除く、など)。
   「わからない」と答えたものは、もう聞かない。質問への答えは 7 日間受け付け、答えたあと 30 分は言い直せる。
 - 覚えたときは、答えの末尾に「覚えたこと」を必ず出す。ME の明細や残高は書き換えない。
+
+### グラフのページ
+
+資産の推移・増減の要因・月ごとの収支・支出の内訳・大きい買い物を `https://lifeplanner.<tailnet>.ts.net:8443/` で見られる。
+Tailscale につないだ端末のうち、`WEB_ALLOWED_USERS` に書いたログイン名の人にだけ見せる。
+
+```bash
+# config/local.env に WEB_ALLOWED_USERS と WEB_URL を書いてから
+make local-up
+docker compose -f docker-compose.local.yml --profile public up -d --no-deps --force-recreate tailscale    # serve の設定が変わったとき
+```
+
+- 数字は LINE の答えと同じ集計で出す。LLM は使わず、読み取りだけ。
+- 見る人の確認は、Tailscale の serve が付ける `Tailscale-User-Login` で行う。serve を通らずに届くとヘッダを偽れるので、
+  ページのポート (8081) はホストに出さない。8443 は Funnel (`AllowFunnel`) に入れない。
+- 「大きい買い物」からは、同じ店・同じ分類・近い金額 (±10%) の支払いが 3 か月以上あるものと、
+  住宅・水道光熱費・通信費・保険のうち 3 か月以上続いている分類を除く。
+- `app/private_web/` は家計に依存しない土台 (本人の確認・ヘッダ・ページの登録・見た目とグラフの部品)、`app/household_page/` が家計のページ。
+  ページを足すときは `Page` を作って `create_private_app` に渡す。ほかのエージェントで使うときは `private_web` を共通パッケージに移し、
+  それぞれのエージェントが自分のノードで自分のページを出す。
+
+### 評価
 
 モデルや指示文を替えたら、架空の家計データへの 34 問で確かめる (実データは使わない。1 回 約 0.4 USD)。
 

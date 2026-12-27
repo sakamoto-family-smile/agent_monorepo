@@ -30,7 +30,7 @@ class StubLineBotClient:
     def parse_events(self, *, body: bytes, signature: str):
         return list(self.events_to_return)
 
-    async def reply_text(self, *, reply_token: str, text: str, quick_replies=()) -> None:
+    async def reply_text(self, *, reply_token: str, text: str, quick_replies=(), link=None) -> None:
         self.replies.append({"type": "text", "text": text})
 
     async def reply_flex(self, *, reply_token: str, alt_text: str, contents: dict) -> None:

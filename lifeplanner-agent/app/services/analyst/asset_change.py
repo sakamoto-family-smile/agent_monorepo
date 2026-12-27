@@ -41,7 +41,13 @@ _REST_NOTE = "投資の値動きのほか、カードの引き落としの時期
 class AssetChange:
     span: Span  # 明細を見た期間
     data: dict[str, Any]
-    question: Question | None
+    history: History  # 比べた 2 日と、その間の残高
+    counted: tuple[Movement, ...]  # この期間の収支に数えた明細
+    unclear: tuple[Question, ...]  # 金額の大きい順
+
+    @property
+    def question(self) -> Question | None:
+        return self.unclear[0] if self.unclear else None
 
 
 def _balance_days(history: History, start: date, end: date) -> tuple[date, date] | None:
@@ -54,7 +60,7 @@ def _balance_days(history: History, start: date, end: date) -> tuple[date, date]
     return (first, max(within)) if first < max(within) else None
 
 
-async def _load_movements(session: AsyncSession, household_id: str) -> list[Movement]:
+async def load_movements(session: AsyncSession, household_id: str) -> list[Movement]:
     rows = await session.execute(
         select(
             Transaction.source_id,
@@ -78,6 +84,11 @@ async def _load_movements(session: AsyncSession, household_id: str) -> list[Move
         )
         for r in rows
     ]
+
+
+def not_balance_sources(known: list[HouseholdQuestion]) -> set[str]:
+    """家族の答えで、収支に入れないとわかった明細 (資産を売ったお金など) の source_id。"""
+    return {q.deposit_source_id for q in known if q.meaning in NOT_BALANCE}
 
 
 async def _moved_to_securities(session: AsyncSession, household_id: str, span: Span) -> int:
@@ -182,7 +193,7 @@ async def analyze(
         return None
     first, last = days
     span = Span(first + timedelta(days=1), last)
-    movements = await _load_movements(session, household_id)
+    movements = await load_movements(session, household_id)
     known = await list_questions(session, household_id)
     by_type = _by_type(history[first], history[last])
     total = _signed_change(sum(history[first].values()), sum(history[last].values()))
@@ -195,10 +206,10 @@ async def analyze(
         "moved_to_securities_yen": await _moved_to_securities(session, household_id, span),
         "loans_note": "ローンなどの負債は入っていない",
     }
+    not_balance = not_balance_sources(known)
+    within = [m for m in movements if span.start <= m.day <= span.end]
+    counted = [m for m in within if m.source_id not in not_balance]
     if imported.coverage(span).status == "complete":
-        not_balance = {q.deposit_source_id for q in known if q.meaning in NOT_BALANCE}
-        within = [m for m in movements if span.start <= m.day <= span.end]
-        counted = [m for m in within if m.source_id not in not_balance]
         excluded = [_row(m) for m in within if m.source_id in not_balance]
         data |= _factors(total["change_yen"], by_type, counted)
         if excluded:
@@ -208,4 +219,10 @@ async def analyze(
     unclear = find_unclear(history, movements, known, span)
     data["known_facts"] = _known_facts(known, span)
     data["unclear"] = [{"what": q.what, "amount_yen": q.amount} for q in unclear[:_MAX_LARGE]]
-    return AssetChange(span, data, unclear[0] if unclear else None)
+    return AssetChange(
+        span=span,
+        data=data,
+        history={d: amounts for d, amounts in history.items() if first <= d <= last},
+        counted=tuple(counted),
+        unclear=tuple(unclear),
+    )

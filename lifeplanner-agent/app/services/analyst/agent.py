@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
 
+import config
 import httpx
 from llm_client import GatewayError, GatewayToolCall, GatewayToolTurn
 from models.db import HouseholdQuestion
@@ -102,7 +103,7 @@ async def answer_question(
         message=question,
     )
     run = Run(deadline=time.monotonic() + TIME_LIMIT_SEC)
-    system = build_system_prompt(today, imported, asked)
+    system = build_system_prompt(today, imported, asked, bool(config.settings.web_url))
     converse = claude_plan.converse if isinstance(llm, ClaudePlan) else _converse
     try:
         reply = await converse(ctx, run, llm, system=system, history=history)

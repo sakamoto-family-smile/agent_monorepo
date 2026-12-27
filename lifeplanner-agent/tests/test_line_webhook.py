@@ -54,7 +54,7 @@ class StubLineBotClient:
             raise InvalidSignatureError("stub: bad signature")
         return list(self.events_to_return)
 
-    async def reply_text(self, *, reply_token: str, text: str, quick_replies=()) -> None:
+    async def reply_text(self, *, reply_token: str, text: str, quick_replies=(), link=None) -> None:
         self.replies.append(
             {"type": "text", "reply_token": reply_token, "text": text}
         )
@@ -74,7 +74,7 @@ class StubLineBotClient:
             }
         )
 
-    async def push_text(self, *, line_user_id: str, text: str, quick_replies=()) -> None:
+    async def push_text(self, *, line_user_id: str, text: str, quick_replies=(), link=None) -> None:
         self.replies.append({"type": "push", "to": line_user_id, "text": text})
 
     async def show_loading(self, *, line_user_id: str, seconds: int) -> None:
