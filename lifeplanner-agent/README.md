@@ -155,7 +155,8 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `STALE_NOTICE_DAYS` | `35` | 取り込みがこの日数無いと LINE で一度だけ知らせる (`0` で知らせない) |
 | `ANALYST_ENABLED` | `false` | `true` で、LINE のコマンドでない文を家計の質問として答える (§0.11) |
 | `LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY` | - | 質問に使う llm-gateway の URL と専用のキー |
-| `LLM_GATEWAY_MODEL` | `household-analyst` | llm-gateway の別名 |
+| `ANALYST_BACKEND` | `gemini` | 答えるモデル。`gemini` (Vertex AI) か `claude` (定額プラン) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | - | `claude` のときに使う、定額プランのトークン |
 | `HEALTHCHECK_PING_URL` | - | Healthchecks.io などの ping URL (任意) |
 | `LIFF_ID` | - | LIFF アプリ ID (`12345-abcdefg` 形式)。未設定なら `/liff/link.html` と `/api/line/liff-login` が 503 |
 | `LINE_LOGIN_CHANNEL_ID` | - | LINE Login チャネル ID (ID トークンの `aud` 検証用)。`/api/line/liff-login` 必須 |
@@ -419,9 +420,15 @@ make local-up
 
 - コンテナからは `http://host.docker.internal:4000` で gateway を呼ぶ (Docker Desktop for Mac の前提)。
   ほかのエージェントから届かないよう、共有のネットワーク `llm-gateway-agents` には入らない。
-- 質問・直近の会話 (30 分・10 往復まで) と、集計の結果・明細の一部 (日付・店名・金額・分類、最大 30 件) を Vertex AI の Gemini に送る。
+- 質問・直近の会話 (30 分・10 往復まで) と、集計の結果・明細の一部 (日付・店名・金額・分類、最大 30 件) を、選んだモデル (Gemini か Claude) に送る。
   口座名・メモ・ME の ID は送らない。会話は DB に 30 日残して消す。
 - 資産の種類ごとの残高と、家族が質問に答えた文も送る。
+- 答えるモデルは `ANALYST_BACKEND` で選び、替えたら `make local-up` で作り直す。どちらも llm-gateway を通り、道具と数字の照合は同じ。
+  - `gemini`: Vertex AI。使った分だけ課金される。
+  - `claude`: Claude の定額プラン。質問ごとに Claude Code の CLI を 1 つ動かす (同時に 2 つまで)。普段の Claude Code と利用枠を共有し、
+    枠を使い切ると答えられない。トークンは `claude setup-token` で作り、`cd ../secret-form && python3 -m secret_form household --only CLAUDE_CODE_OAUTH_TOKEN` で入れる。
+    定額でも、キーの上限 (30 日 5 USD) は API 料金に換算して数えられる。
+    `household-analyst` だけを許していたころのキーは、`cd ../llm-gateway && make household-key ENV_FILE=../lifeplanner-agent/config/local.env UPDATE=1` で許可を足す。
 - 計算は道具 (`app/services/analyst/tools.py`) が行う。答えの数字が道具の結果に無ければ 1 回だけ書き直させ、
   それでも合わなければ集計表をそのまま送る。照合するのは数字だけで、増減の向きや原因の説明までは確かめない。
 - 末尾の「調べた条件」と「データ: ◯日まで」はプログラムが付ける。取り込んでいない期間は 0 円とせず「まだ取り込まれていない」と答える。

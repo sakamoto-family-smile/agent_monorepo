@@ -5,7 +5,7 @@
 | **Status** | Implementing |
 | **Author** | @sakamoto-family-smile |
 | **Created** | 2026-12-24 |
-| **Updated** | 2026-12-26 |
+| **Updated** | 2026-12-27 |
 | **Target** | lifeplanner-agent（主）+ llm-client + llm-gateway |
 | **Related PRs** | #332 (設計), #333 (PR1), #335 (PR2), #336 (PR3) |
 | **Supersedes** | — |
@@ -95,6 +95,7 @@ lifeplanner-agent にある。足りないのは次の 4 つ。
 
 - ME はプレミアム会員で、CSV を書き出せる。ME のアカウントは 1 つ。
 - 集計結果と一部の明細（日付・店名・金額、最大 30 件）を Vertex AI の Gemini に送ってよい。口座名・メモ・ME の ID は送らない。
+- 2026-12-27: 送る範囲は同じまま、Claude（定額プラン）でも答えられるようにする。個人の利用なので、株の分析と同じ方式を使う（4.4.3）。
 - 新規のエージェントは作らず、lifeplanner-agent を拡張する。
 - LINE で使う人は `ALLOWED_LINE_USER_IDS` で決める。1 人でも夫婦でも、見えるのは同じ 1 世帯のデータ。
 
@@ -147,8 +148,8 @@ lifeplanner-agent にある。足りないのは次の 4 つ。
 │                            │  └→ 金額の照合 → 返信                        │
 │ スケジューラ: inbox の確認 / 日次バックアップ / 取り込み忘れの通知        │
 └────────────────────────────┼─────────────────────────────────────────────┘
-                             ▼ バーチャルキー・別名 household-analyst
-                    llm-gateway (LiteLLM) ──→ Vertex AI (Gemini)
+                             ▼ バーチャルキー・別名 household-analyst / household-analyst-claude
+                    llm-gateway (LiteLLM) ──→ Vertex AI (Gemini) / Anthropic (Claude の定額プラン)
 ```
 
 - ポートは 8004（8001 stock / 8002 fujisawa・golf の既定 / 8003 roster）。
@@ -215,9 +216,14 @@ LLM に SQL は書かせず、次の道具だけを渡す。中身は既存の `
 - Gemini の道具の呼び出しでは、モデルが返した付帯情報（thought signature）を次の呼び出しで返す必要がある。そのため、応答の
   assistant メッセージは作り直さず、受け取ったまま履歴に積む。LiteLLM を通しても付帯情報が残ることを確かめた（道具の呼び出しの ID に入る）。
 - llm-gateway に別名 `household-analyst` を足す。向き先は fujisawa-answer と同じ `vertex_ai/` の Gemini から始める。
-  `anthropic/` の別名は定額プランの Claude Code 経由でしか使えず、バーチャルキーで直接呼ぶこの用途には使えない。
-  モデルの変更は別名の向き先を替えるだけで済む。
-- キーは `make household-key` で発行し、この別名だけを許す。
+  `anthropic/` の別名は定額プランの Claude Code 経由でしか使えないので、`complete_with_tools` では呼べない。
+- **Claude（定額プラン）で答える経路**（`services/analyst/claude_plan.py`）: 設定 `ANALYST_BACKEND` で `gemini` / `claude` を選ぶ。
+  `claude` では claude-agent-sdk で質問ごとに Claude Code の CLI を 1 つ動かし、別名 `household-analyst-claude` を呼ぶ。
+  道具・回数と時間の上限・数字の照合・聞き返しは Gemini と同じもの（`run.py`）を使い、違うのは会話の進め方だけ。
+  - CLI に渡す道具は家計の道具だけ。ファイルやシェルの道具・利用者の設定は渡さず、会話もディスクに残さない。
+  - 家族の答えを覚える道具は、その質問でほかの道具をまだ呼んでいない間だけ使える（道具の結果にある文に従って覚えさせない）。
+  - 定額プランの枠は普段の Claude Code と共有する。使い切ると「いま答えられません」か集計表を返す。自動で Gemini には切り替えない（知らないうちに課金が始まらないように）。
+- キーは `make household-key` で発行し、この 2 つの別名だけを許す。
 - コンテナからは `http://host.docker.internal:4000` で呼ぶ。共有のネットワーク `llm-gateway-agents` に入ると、ほかのエージェントから
   家計のコンテナに直接届き、`backend` という名前もほかのサービスとぶつかるため。
 - Langfuse に本文を残さないために、`x-litellm-enable-message-redaction: true` と、litellm の環境変数
@@ -297,12 +303,13 @@ PR3 までで今回の要望を満たす。PR4 以降は、使ってみて必要
 
 ### 5.3 Dependencies
 
-- ME のプレミアム会員（CSV の書き出し）、LINE Messaging API（専用の公式アカウント）、Tailscale Funnel、llm-gateway → Vertex AI
+- ME のプレミアム会員（CSV の書き出し）、LINE Messaging API（専用の公式アカウント）、Tailscale Funnel、llm-gateway → Vertex AI、Claude の定額プラン（`ANALYST_BACKEND=claude` のとき）
 
 ### 5.4 Non-Functional Requirements
 
 - **性能**: 質問への答えは 15 秒以内を目安、上限 60 秒。CSV 1 年分の取り込みは 10 秒以内
-- **コスト**: 予算の上限は 30 日 5 USD（キーで止まる）。実測は 1 問 約 0.014 USD（約 2 円）なので、30 日で 350 問ほどまで
+- **コスト**: 予算の上限は 30 日 5 USD（キーで止まる）。実測は 1 問 約 0.014 USD（約 2 円）なので、30 日で 350 問ほどまで。
+  `claude` では追加の課金は無いが、LiteLLM は API 料金に換算して数えるので同じ上限が効く（1 問 約 0.01 USD、30 日で 500 問ほどまで）
 - **プライバシー**: 明細・原本・バックアップは Mac mini と外部 SSD だけ（FileVault を有効にする）。会話は 30 日で消す。
   LINE で送った CSV と会話は LINE 側にも残るので、気になる場合は inbox を使う
 - **容量**: 1 世帯・同時 2 人・10 年分でも数万行の見込み。メモリの上限 512MB
@@ -352,3 +359,4 @@ PR3 までで今回の要望を満たす。PR4 以降は、使ってみて必要
 | 2026-12-26 | Implementing | PR2 をマージ。PR3（LINE での自然文の質問）を実装。架空データの 30 問は、最後の版で 3 回続けて 30/30（中央値 4〜6 秒、最大 16 秒）。初めは期待の書き方が狭かった問い（正しい答えを不合格にしていたもの）を直し、探し続けて答えに至らない弱点は、呼び出しの残りが 2 回になったら道具を断る形で直した。常駐では家計の API を閉じ、共有のネットワークから外した（3.3、4.4.3） |
 | 2026-12-26 | Implementing | iPhone アプリ版の CSV（1 年分、名前は年だけ）に対応。1 年分を全体の割合で見ると数か月分の欠けを見逃すため、取り消しの多さは月ごとに見る形にした（4.4.1） |
 | 2026-12-27 | Implementing | PR3 をマージ済み。PR5 の範囲を「資産の推移・増減の要因・わからないことを家族に聞く」に決め、予算との比較は PR6 に分けて、PR5 を実装（4.4.5） |
+| 2026-12-27 | Implementing | 定額プランの Claude（Sonnet 5.5）でも答えられるようにし、`ANALYST_BACKEND` で Gemini と切り替える形にした（4.4.3）。架空データの 34 問は 34/34（中央値 3.5 秒、最大 6.1 秒。正しい答えの「わかりません」を不合格にしていた 1 問は採点を直した）。Gemini は 31/34 で、落ちた 3 問は回数制限（429）が原因で、やり直して合格（中央値 5.7 秒、最大 38 秒） |

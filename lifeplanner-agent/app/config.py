@@ -114,7 +114,9 @@ class Settings:
     analyst_enabled: bool = os.getenv("ANALYST_ENABLED", "false").lower() == "true"
     llm_gateway_url: str = os.getenv("LLM_GATEWAY_URL", "").strip()
     llm_gateway_key: str = os.getenv("LLM_GATEWAY_KEY", "").strip()
-    llm_gateway_model: str = os.getenv("LLM_GATEWAY_MODEL", "").strip() or "household-analyst"
+    # 答えるモデル。gemini (Vertex AI) か claude (定額プラン。CLAUDE_CODE_OAUTH_TOKEN が要る)
+    analyst_backend: str = os.getenv("ANALYST_BACKEND", "").strip().lower() or "gemini"
+    claude_code_oauth_token: str = os.getenv("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
 
     # ── 分析基盤 (analytics-platform) 連携 ──
     analytics_enabled: bool = os.getenv("ANALYTICS_ENABLED", "true").lower() == "true"

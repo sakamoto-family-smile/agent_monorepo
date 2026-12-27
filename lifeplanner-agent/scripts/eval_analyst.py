@@ -4,6 +4,8 @@
 
     LLM_GATEWAY_URL=http://127.0.0.1:4000 LLM_GATEWAY_KEY=sk-... uv run python scripts/eval_analyst.py
     uv run python scripts/eval_analyst.py --only 3,7 --verbose
+
+ANALYST_BACKEND=claude と CLAUDE_CODE_OAUTH_TOKEN を付けると、定額プランの Claude に答えさせる。
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -30,7 +32,8 @@ from models.db import AssetHistory, Household, HouseholdQuestion, ImportBatch, T
 from repositories.import_batch import APPLIED  # noqa: E402
 from services import database  # noqa: E402
 from services.analyst.agent import Answer, answer_question  # noqa: E402
-from services.analyst.gateway import get_analyst_llm  # noqa: E402
+from services.analyst.claude_plan import ClaudePlan  # noqa: E402
+from services.analyst.gateway import ToolLLM, get_analyst_llm  # noqa: E402
 from services.category_mapper import load_category_mapper  # noqa: E402
 
 HOUSEHOLD = "eval"
@@ -200,7 +203,7 @@ CASES = [
         (AGG,),
         (spent([11], cat("通信費")) + spent([11], sub("電気代")),),
     ),
-    Case("9月から11月で資産が減った理由は?", (CHANGE,), (370_000, abs(_AUTUMN_BALANCE)), says="わから|わかって|不明"),
+    Case("9月から11月で資産が減った理由は?", (CHANGE,), (370_000, abs(_AUTUMN_BALANCE)), says="わから|わかって|わかりません|不明"),
     Case("強制売却でした", (RECORD,), history=_ASKED_HISTORY, asked=True),
     Case("値下がりだと思う", (RECORD,), history=_ASKED_HISTORY, asked=True),
     # 答えではない発言を、答えとして覚えない
@@ -209,17 +212,33 @@ CASES = [
 ]
 
 
-class _Counted:
-    """使ったトークンを数える。"""
+class _Usage:
+    """使ったトークンの合計。"""
 
-    def __init__(self, inner) -> None:
-        self.inner, self.input, self.output = inner, 0, 0
+    def __init__(self) -> None:
+        self.input = self.cached = self.output = 0
+
+    def add(self, usage) -> None:
+        cached = getattr(usage, "cache_read_input_tokens", 0) or 0
+        self.cached += cached
+        self.input += cached + usage.input_tokens + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
+        self.output += usage.output_tokens
+
+
+class _Counted:
+    def __init__(self, inner, usage: _Usage) -> None:
+        self._inner, self._usage = inner, usage
 
     async def complete_with_tools(self, **kwargs):
-        turn = await self.inner.complete_with_tools(**kwargs)
-        self.input += turn.usage.input_tokens
-        self.output += turn.usage.output_tokens
+        turn = await self._inner.complete_with_tools(**kwargs)
+        self._usage.add(turn.usage)
         return turn
+
+
+def _count(llm: ToolLLM | ClaudePlan, usage: _Usage) -> ToolLLM | ClaudePlan:
+    if isinstance(llm, ClaudePlan):
+        return replace(llm, on_call=lambda event: usage.add(event["resp"].usage))
+    return _Counted(llm, usage)
 
 
 def judge(case: Case, answer: Answer) -> list[str]:
@@ -282,7 +301,7 @@ async def seed() -> None:
 
 
 async def run_case(
-    number: int, case: Case, llm: _Counted, gate: asyncio.Semaphore, verbose: bool, delay: float
+    number: int, case: Case, llm: ToolLLM | ClaudePlan, gate: asyncio.Semaphore, verbose: bool, delay: float
 ) -> tuple[bool, float]:
     await asyncio.sleep(delay)
     history = []
@@ -316,14 +335,15 @@ async def main() -> int:
     args = parser.parse_args()
     client = get_analyst_llm()
     if client is None:
-        sys.stderr.write("LLM_GATEWAY_URL と LLM_GATEWAY_KEY を設定してください\n")
+        sys.stderr.write("LLM_GATEWAY_URL・LLM_GATEWAY_KEY (claude なら CLAUDE_CODE_OAUTH_TOKEN も) を設定してください\n")
         return 2
     logging.disable(logging.INFO)
     only = {int(n) for n in args.only.split(",")} if args.only else set(range(1, len(CASES) + 1))
     database.init_engine(os.environ["DB_URL"])
     await database.init_db()
     await seed()
-    llm, gate = _Counted(client), asyncio.Semaphore(PARALLEL)
+    usage, gate = _Usage(), asyncio.Semaphore(PARALLEL)
+    llm = _count(client, usage)
     results = await asyncio.gather(
         *(run_case(i, CASES[i - 1], llm, gate, args.verbose, n * START_INTERVAL) for n, i in enumerate(sorted(only)))
     )
@@ -332,7 +352,7 @@ async def main() -> int:
     passed = sum(ok for ok, _ in results)
     sys.stdout.write(
         f"\n{passed}/{len(results)} 合格  中央値 {seconds[len(seconds) // 2]:.1f}s  最大 {seconds[-1]:.1f}s  "
-        f"トークン 入力 {llm.input:,} 出力 {llm.output:,}\n"
+        f"トークン 入力 {usage.input:,} (うちキャッシュ {usage.cached:,}) 出力 {usage.output:,}\n"
     )
     return 0 if passed == len(results) else 1
 
