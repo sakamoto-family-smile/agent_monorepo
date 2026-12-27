@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import re
 import stat
 import tempfile
 import threading
@@ -15,11 +16,12 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from secret_form import line_api
-from secret_form.envfile import read_values, write_values
-from secret_form.forms import FORMS, merge_member, select_fields
+from secret_form.envfile import create_from_example, read_values, write_values
+from secret_form.forms import FORMS, REPO_ROOT, merge_member, select_fields
 from secret_form.line_api import CheckError
+from secret_form.page import render_form
 from secret_form.server import MAX_BODY_BYTES, FormServer
-from secret_form.session import MEMBER_LABEL_INPUT, FormSession
+from secret_form.session import MEMBER_LABEL_INPUT, FormSession, Result
 from secret_form.tailnet import TailnetError, parse_status
 
 SECRET = "0a" * 16
@@ -39,8 +41,8 @@ class Base(unittest.TestCase):
         self.env.write_text(ENV, encoding="utf-8")
         self.token_check = mock.Mock(return_value="LINE に接続できました (アカウント名: 家計)")
 
-    def session(self, only=None) -> FormSession:
-        form = FORMS["household"]
+    def session(self, only=None, name="household") -> FormSession:
+        form = FORMS[name]
         fields = tuple(
             replace(f, check=self.token_check) if f.check else f for f in select_fields(form, only)
         )
@@ -63,7 +65,31 @@ class EnvFileTest(Base):
         self.assertEqual(self.env.read_text(encoding="utf-8"), ENV)
 
 
+    def test_creates_the_file_from_the_example_only_once(self):
+        path = self.env.with_name("new.env")
+        create_from_example(path)
+        self.assertFalse(path.exists())
+        path.with_name("new.env.example").write_text("A=\n", encoding="utf-8")
+        create_from_example(path)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        write_values(path, {"A": "x"})
+        create_from_example(path)
+        self.assertEqual(read_values(path), {"A": "x"})
+
+
 class FormsTest(unittest.TestCase):
+    def test_every_field_exists_in_the_agents_example(self):
+        for name, form in FORMS.items():
+            example = read_values(REPO_ROOT / f"{form.env_file}.example")
+            for f in form.fields:
+                self.assertIn(f.name, example, name)
+
+    def test_patterns_reject_characters_that_break_the_env_format(self):
+        for form in FORMS.values():
+            for f in form.fields:
+                for char in "\n $\"'`#\\,":
+                    self.assertIsNone(re.search(f"^(?:{f.pattern})$", "a" * 40 + char + "a" * 100), f.name)
+
     def test_select_fields_rejects_unregistered_names(self):
         with self.assertRaises(ValueError):
             select_fields(FORMS["household"], ["DB_URL"])
@@ -118,6 +144,17 @@ class SessionTest(Base):
         for label in ("a,b", "a:b", "a#b", "$HOME", "a b", 'a"', "x" * 21):
             result = self.session().submit({"ALLOWED_LINE_USER_IDS": USER, MEMBER_LABEL_INPUT: label})
             self.assertIn("ALLOWED_LINE_USER_IDS", result.errors, label)
+
+    def test_adds_ids_without_labels_where_the_agent_cannot_read_them(self):
+        self.env.write_text(f"ALLOWED_USER_IDS={OTHER}\n", encoding="utf-8")
+        session = self.session(["ALLOWED_USER_IDS"], name="golf-notes")
+        session.submit({"ALLOWED_USER_IDS": USER, MEMBER_LABEL_INPUT: "自分"})
+        self.assertEqual(read_values(self.env)["ALLOWED_USER_IDS"], f"{OTHER},{USER}")
+        self.assertNotIn(MEMBER_LABEL_INPUT, render_form(session, Result(), 60, "n"))
+
+    def test_shows_each_link_once(self):
+        page = render_form(self.session(name="stock"), Result(), 60, "n")
+        self.assertEqual(page.count('class="link"'), 3)
 
     def test_label_without_user_id_is_an_error(self):
         self.assertTrue(self.session().submit({MEMBER_LABEL_INPUT: "自分"}).errors)

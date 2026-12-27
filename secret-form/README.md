@@ -9,6 +9,20 @@ python3 -m secret_form household                                      # 家計�
 python3 -m secret_form household --only LINE_CHANNEL_ACCESS_TOKEN     # トークンの更新だけ
 ```
 
+| 名前 | 書き込む先 | 入れるもの |
+|---|---|---|
+| `household` | `lifeplanner-agent/config/local.env` | LINE、使う人 |
+| `stock` | `stock-analysis-agent/config/local.env` | LINE、使う人、Brave、EDINET |
+| `fujisawa` | `fujisawa-info-bot/config/local.env` | LINE |
+| `golf-notes` | `golf-notes-agent/config/local.env` | LINE、使う人 |
+| `couple-roster` | `couple-roster-bot/config/local.env` | LINE、使う人 |
+| `security-notify` | `security-platform/config/notify.env` | LINE、通知先、GitHub (Issues) |
+| `security-remediation` | `security-platform/config/remediation.env` | GitHub (自動改修の PR) |
+
+設定ファイルがまだ無ければ、隣の `.example` から作る。保存した値は、エージェントを起動し直すと反映される。
+LLM gateway のキーや DB のパスワードは各エージェントの `make` が書くので、ここでは扱わない。
+Claude の定額プランのトークンは Mac で `claude setup-token` を動かして発行するので、これも扱わない。
+
 出てきた `https://<Mac の名前>.<tailnet>.ts.net:8443/<乱数>` を、Tailscale をオンにした iPhone で開く。
 標準ライブラリだけで動く (macOS 標準の Python 3.9 以上)。既定では 15 分で閉じる (`--minutes`、最大 60)。
 
@@ -23,7 +37,8 @@ python3 -m secret_form household --only LINE_CHANNEL_ACCESS_TOKEN     # トー�
 
 ## 項目を足す
 
-`secret_form/forms.py` の `FORMS` に、書き込むファイルと項目 (名前・場所の説明・形) を足す。
+`secret_form/forms.py` の `FORMS` に、書き込むファイルと項目 (名前・場所の説明・形・コピー元のリンク) を足す。
+LINE の項目は `_line_secret` などの共通の定義を使う。
 `pattern` は、改行・`$`・引用符・`#`・空白を通さない形にする。
 
 ## テスト

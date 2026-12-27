@@ -16,6 +16,15 @@ def read_values(path: Path) -> dict[str, str]:
     return values
 
 
+def create_from_example(path: Path) -> None:
+    """設定ファイルがまだ無ければ、隣の .example から 0600 で作る。"""
+    example = path.with_name(f"{path.name}.example")
+    if path.exists() or path.is_symlink() or not example.is_file():
+        return
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(example.read_text(encoding="utf-8"))
+
+
 def write_values(path: Path, updates: dict[str, str]) -> None:
     """updates の行だけを置き換える (無ければ末尾に足す)。途中で落ちても元のファイルが残る。"""
     if any("\n" in v or "\r" in v for v in updates.values()):

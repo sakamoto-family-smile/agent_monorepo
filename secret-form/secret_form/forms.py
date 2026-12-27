@@ -13,57 +13,155 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass(frozen=True)
+class Link:
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
 class Field:
     name: str  # 設定ファイルの変数名
     label: str
     where: str  # どこからコピーするか
     pattern: str  # env ファイルで意味を持つ文字 ($ や引用符など) を通さない形にする
     hint: str  # 形が違うときに出す文
+    link: Link  # コピー元の画面
     check: Optional[Callable[[str], str]] = None  # 保存前の確認。結果の文を返す
-    # True なら「値:表示名」をカンマ区切りで持つ項目で、置き換えずに 1 人ずつ足す
+    # True ならカンマ区切りで持つ項目で、置き換えずに 1 人ずつ足す
     is_member_list: bool = False
+    # True なら is_member_list の 1 人分を「値:表示名」で持つ (表示名を読めるエージェントだけ)
+    has_member_label: bool = False
 
 
 @dataclass(frozen=True)
 class Form:
     title: str
-    env_file: str  # リポジトリの直下からのパス
+    env_file: str  # リポジトリの直下からのパス。無ければ <env_file>.example から作る
     fields: tuple[Field, ...]
-    link_label: str
-    link_url: str
 
 
+LINE_CONSOLE = Link("LINE Developers を開く", "https://developers.line.biz/console/")
+GITHUB_TOKENS = Link("GitHub のトークン画面を開く", "https://github.com/settings/personal-access-tokens")
+BRAVE_KEYS = Link("Brave Search API を開く", "https://api-dashboard.search.brave.com/app/keys")
+EDINET_KEYS = Link("EDINET API を開く", "https://api.edinet-fsa.go.jp/api/auth/index.aspx?mode=1")
+
+
+def _line_secret(name: str = "LINE_CHANNEL_SECRET") -> Field:
+    return Field(
+        name=name,
+        label="チャネルシークレット",
+        where="「チャネル基本設定」",
+        pattern=r"[0-9a-f]{32}",
+        hint="チャネルシークレットは、数字と a〜f の 32 文字です",
+        link=LINE_CONSOLE,
+    )
+
+
+def _line_token(name: str = "LINE_CHANNEL_ACCESS_TOKEN") -> Field:
+    return Field(
+        name=name,
+        label="チャネルアクセストークン（長期）",
+        where="「Messaging API設定」のいちばん下",
+        pattern=r"[A-Za-z0-9+/=._-]{100,400}",
+        hint="アクセストークンの形ではありません (170 文字ほどの英数字です)",
+        link=LINE_CONSOLE,
+        check=check_access_token,
+    )
+
+
+def _line_user(name: str, label: str = "あなたのユーザーID", has_member_label: bool = False) -> Field:
+    return Field(
+        name=name,
+        label=label,
+        where="「チャネル基本設定」のいちばん下",
+        pattern=r"U[0-9a-f]{32}",
+        hint="ユーザーID は U で始まる 33 文字です (@ で始まる LINE ID とは別です)",
+        link=LINE_CONSOLE,
+        is_member_list=True,
+        has_member_label=has_member_label,
+    )
+
+
+def _github_token(name: str, where: str) -> Field:
+    return Field(
+        name=name,
+        label="GitHub のトークン",
+        where=where,
+        pattern=r"github_pat_[A-Za-z0-9_]{20,200}",
+        hint="トークンは github_pat_ で始まります (fine-grained のもの)",
+        link=GITHUB_TOKENS,
+    )
+
+
+# LLM gateway のキーや DB のパスワードは make が自動で書くので、ここには入れない
 FORMS: dict[str, Form] = {
     "household": Form(
         title="家計ボットの設定",
         env_file="lifeplanner-agent/config/local.env",
+        fields=(_line_secret(), _line_token(), _line_user("ALLOWED_LINE_USER_IDS", has_member_label=True)),
+    ),
+    "stock": Form(
+        title="株ボットの設定",
+        env_file="stock-analysis-agent/config/local.env",
         fields=(
+            _line_secret(),
+            _line_token(),
+            _line_user("FAMILY_USER_IDS", label="使ってよい人のユーザーID"),
             Field(
-                name="LINE_CHANNEL_SECRET",
-                label="チャネルシークレット",
-                where="「チャネル基本設定」",
+                name="BRAVE_API_KEY",
+                label="Brave Search の API キー",
+                where="「API Keys」",
+                pattern=r"[A-Za-z0-9_-]{20,64}",
+                hint="API キーの形ではありません (30 文字ほどの英数字です)",
+                link=BRAVE_KEYS,
+            ),
+            Field(
+                name="EDINET_API_KEY",
+                label="EDINET の API キー",
+                where="ログイン後の API キーの画面",
                 pattern=r"[0-9a-f]{32}",
-                hint="チャネルシークレットは、数字と a〜f の 32 文字です",
-            ),
-            Field(
-                name="LINE_CHANNEL_ACCESS_TOKEN",
-                label="チャネルアクセストークン（長期）",
-                where="「Messaging API設定」のいちばん下",
-                pattern=r"[A-Za-z0-9+/=._-]{100,400}",
-                hint="アクセストークンの形ではありません (170 文字ほどの英数字です)",
-                check=check_access_token,
-            ),
-            Field(
-                name="ALLOWED_LINE_USER_IDS",
-                label="あなたのユーザーID",
-                where="「チャネル基本設定」のいちばん下",
-                pattern=r"U[0-9a-f]{32}",
-                hint="ユーザーID は U で始まる 33 文字です (@ で始まる LINE ID とは別です)",
-                is_member_list=True,
+                hint="API キーは、数字と a〜f の 32 文字です",
+                link=EDINET_KEYS,
             ),
         ),
-        link_label="LINE Developers を開く",
-        link_url="https://developers.line.biz/console/",
+    ),
+    "fujisawa": Form(
+        title="藤沢ボットの設定",
+        env_file="fujisawa-info-bot/config/local.env",
+        fields=(
+            _line_secret("FUJISAWA_INFO_BOT_LINE_CHANNEL_SECRET"),
+            _line_token("FUJISAWA_INFO_BOT_LINE_CHANNEL_ACCESS_TOKEN"),
+        ),
+    ),
+    "golf-notes": Form(
+        title="ゴルフノートの設定",
+        env_file="golf-notes-agent/config/local.env",
+        fields=(_line_secret(), _line_token(), _line_user("ALLOWED_USER_IDS")),
+    ),
+    "couple-roster": Form(
+        title="名簿ボットの設定",
+        env_file="couple-roster-bot/config/local.env",
+        fields=(_line_secret(), _line_token(), _line_user("ALLOWED_LINE_USER_IDS", has_member_label=True)),
+    ),
+    "security-notify": Form(
+        title="セキュリティ通知の設定",
+        env_file="security-platform/config/notify.env",
+        fields=(
+            _line_token(),
+            _line_user("LINE_USER_IDS", label="通知を受け取る人のユーザーID"),
+            _github_token("GITHUB_ISSUES_TOKEN", "対象リポジトリだけ、Issues: Read and write"),
+        ),
+    ),
+    "security-remediation": Form(
+        title="自動改修の設定",
+        env_file="security-platform/config/remediation.env",
+        fields=(
+            _github_token(
+                "REMEDIATION_GITHUB_TOKEN",
+                "対象リポジトリだけ、Contents と Pull requests: Read and write、"
+                "Actions と Commit statuses: Read (Workflows は付けない)",
+            ),
+        ),
     ),
 }
 

@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+from .envfile import create_from_example
 from .forms import FORMS, REPO_ROOT, select_fields
 from .server import FormServer
 from .session import FormSession
@@ -41,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     form = FORMS[args.form]
     env_path = args.root / form.env_file
+    create_from_example(env_path)
     if not env_path.is_file() or env_path.is_symlink():
         print(f"設定ファイルがありません: {env_path}", file=sys.stderr)
         return 2
