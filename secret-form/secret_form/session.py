@@ -48,7 +48,7 @@ class FormSession:
             updates: dict[str, str] = {}
             for f in self.fields:
                 value = data.get(f.name, "").strip()
-                label = data.get(MEMBER_LABEL_INPUT, "").strip() if f.is_member_list else ""
+                label = data.get(MEMBER_LABEL_INPUT, "").strip() if f.has_member_label else ""
                 if not value:
                     if label:
                         errors[f.name] = "表示名と一緒に、ユーザーID も入れてください"

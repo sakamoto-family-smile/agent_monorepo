@@ -31,7 +31,8 @@ input[aria-invalid]{border-color:var(--bad)}
 button,.link{display:block;width:100%;font:inherit;font-weight:600;text-align:center;padding:.875rem;
 border-radius:.5rem;border:1px solid var(--accent);text-decoration:none}
 button{background:var(--accent);color:var(--on-accent);margin-top:.75rem}
-.link{color:var(--accent);margin-top:2rem}
+.link{color:var(--accent);margin-top:.75rem}
+.field+.link{margin-top:2rem}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 """
 
@@ -72,7 +73,7 @@ def _field(f: Field, is_filled: bool, result: Result) -> str:
     if message:
         note += f'<p class="ok">✓ {escape(message)}</p>'
     member = ""
-    if f.is_member_list:
+    if f.has_member_label:
         member = (
             f'<div class="field"><label for="{MEMBER_LABEL_INPUT}">表示名</label>'
             + _input(MEMBER_LABEL_INPUT, secret=False, invalid=False, placeholder="例: 自分")
@@ -93,13 +94,15 @@ def render_form(session: FormSession, result: Result, seconds_left: int, nonce: 
     filled = session.filled()
     fields = "".join(_field(f, filled[f.name], result) for f in session.fields)
     form = session.form
+    links = "".join(
+        f'<a class="link" href="{escape(link.url)}" target="_blank" rel="noopener noreferrer">{escape(link.label)}</a>'
+        for link in dict.fromkeys(f.link for f in session.fields)
+    )
     body = (
         f"<h1>{escape(form.title)}</h1>"
         f'<p class="sub" id="left" data-seconds="{seconds_left}"></p>'
         '<p class="sub">1 つずつ保存できます。空欄の項目は変わりません。</p>'
-        f'<form method="post" autocomplete="off">{fields}'
-        f'<a class="link" href="{escape(form.link_url)}" target="_blank" rel="noopener noreferrer">'
-        f"{escape(form.link_label)}</a>"
+        f'<form method="post" autocomplete="off">{fields}{links}'
         "<button>保存する</button></form>"
     )
     return _document(form.title, body, nonce, _COUNTDOWN)
