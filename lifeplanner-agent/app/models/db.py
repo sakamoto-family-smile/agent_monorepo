@@ -318,6 +318,53 @@ class ConversationMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class AssetHistory(Base):
+    """ME の「資産推移」の CSV にある、その日の資産の種類ごとの残高 (負債は入っていない)。"""
+
+    __tablename__ = "asset_history"
+    __table_args__ = (
+        UniqueConstraint("household_id", "date", "asset_type", name="uq_asset_history_day_type"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    household_id: Mapped[str] = mapped_column(
+        ForeignKey("households.id", ondelete="CASCADE"), nullable=False
+    )
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    asset_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False)
+
+
+class HouseholdQuestion(Base):
+    """数字だけではわからず、家族に聞いたことと、その答え (services/analyst/questions.py)。"""
+
+    __tablename__ = "household_questions"
+    __table_args__ = (
+        UniqueConstraint("household_id", "key", name="uq_household_questions_key"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    household_id: Mapped[str] = mapped_column(
+        ForeignKey("households.id", ondelete="CASCADE"), nullable=False
+    )
+    key: Mapped[str] = mapped_column(String(160), nullable=False)  # 同じことを二度聞かないための名前
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    asset_type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False)
+    deposit_source_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    # 聞くもとになった分析の期間。答えをもらったら同じ期間で調べ直す
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    asked_to: Mapped[str] = mapped_column(String(64), nullable=False)
+    asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # 答えの意味。空ならまだ答えが無い
+    meaning: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")  # 答えたときの言葉
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class SimulationResultRow(Base):
     """シミュレーション実行結果(年次)。"""
 

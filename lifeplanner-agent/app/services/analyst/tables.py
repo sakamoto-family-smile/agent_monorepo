@@ -79,11 +79,27 @@ def anomalies(data: dict[str, Any]) -> str:
 
 
 def net_worth(data: dict[str, Any]) -> str:
-    return "\n".join(
-        [
-            f"{data['as_of']} 時点",
-            f"純資産 {data['net_worth_yen']:,}円",
-            f"資産 {data['assets_yen']:,}円",
-            f"負債 {data['liabilities_yen']:,}円",
-        ]
-    )
+    names = {"net_worth_yen": "純資産", "assets_yen": "資産", "liabilities_yen": "負債"}
+    lines = [f"{name} {data[key]:,}円" for key, name in names.items() if key in data]
+    return "\n".join([f"{data['as_of']} 時点", *lines])
+
+
+def no_assets(period: str) -> str:
+    return f"{period}\nこの期間の資産の残高はまだ取り込まれていません。ME の「資産推移」の CSV を送ってください。"
+
+
+def asset_change(data: dict[str, Any]) -> str:
+    lines = [
+        f"{data['start_balance_date']} {data['start_yen']:,}円",
+        f"{data['end_balance_date']} {data['end_yen']:,}円",
+        f"資産の増減 {_signed(data['change_yen'])}",
+    ]
+    if "balance_yen" in data:
+        lines.append(f"・収支 {_signed(data['balance_yen'])}")
+        lines += [f"・{r['name']} {_signed(r['change_yen'])}" for r in data["other_factors"]]
+        lines.append(f"・残り (投資の値動きなど) {_signed(data['rest_yen'])}")
+        lines.append("大きな支出")
+        lines += [f"・{t['date']} {t['store']} {t['amount_yen']:,}円" for t in data["large_expenses"]]
+    lines.append("種類ごとの増減")
+    lines += [f"・{r['name']} {_signed(r['change_yen'])}" for r in data["by_asset_type"]]
+    return "\n".join(lines + _partial_note(data))

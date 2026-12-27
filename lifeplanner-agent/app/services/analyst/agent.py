@@ -17,12 +17,15 @@ from typing import Any, Literal
 
 import httpx
 from llm_client import GatewayError, GatewayToolCall, GatewayToolTurn
+from models.db import HouseholdQuestion
 from services.analyst.coverage import ImportedDays, load_imported_days
 from services.analyst.gateway import ToolLLM
 from services.analyst.grounding import find_ungrounded
 from services.analyst.prompt import build_system_prompt
+from services.analyst.questions import Question
 from services.analyst.tools import (
     CLARIFY,
+    RECORD,
     ToolContext,
     ToolError,
     ToolResult,
@@ -63,10 +66,24 @@ class Answer:
     tools: tuple[str, ...] = ()
     llm_calls: int = 0
     rejected: int = 0  # 数字が道具の結果と合わず、書き直させた回数
+    question: Question | None = None  # 家族に聞くこと。choices はその選択肢
 
     @property
     def full_text(self) -> str:
-        return f"{self.text}\n\n{self.footer}" if self.footer else self.text
+        return self._join(self.text, self.footer, self._question_text)
+
+    @property
+    def remembered_text(self) -> str:
+        """会話の履歴に残す文。"""
+        return self._join(self.text, self.question.remembered_text if self.question else "")
+
+    @property
+    def _question_text(self) -> str:
+        return f"【教えてください】\n{self.question.text}" if self.question else ""
+
+    @staticmethod
+    def _join(*parts: str) -> str:
+        return "\n\n".join(p for p in parts if p)
 
 
 @dataclass
@@ -93,14 +110,22 @@ async def answer_question(
     history: list[dict[str, str]],
     llm: ToolLLM,
     today: date,
+    asked: HouseholdQuestion | None = None,
 ) -> Answer:
     imported = await load_imported_days(session, household_id)
     if imported.last_day is None:
         return Answer("answered", "家計データがまだ取り込まれていません。マネーフォワード ME の CSV を送ってください。")
-    ctx = ToolContext(session=session, household_id=household_id, today=today, imported=imported)
+    ctx = ToolContext(
+        session=session,
+        household_id=household_id,
+        today=today,
+        imported=imported,
+        asked=asked,
+        message=question,
+    )
     run = _Run(
         messages=[
-            {"role": "system", "content": build_system_prompt(today, imported)},
+            {"role": "system", "content": build_system_prompt(today, imported, asked)},
             *history,
             {"role": "user", "content": question},
         ],
@@ -149,11 +174,19 @@ async def _ask(ctx: ToolContext, run: _Run, llm: ToolLLM) -> GatewayToolTurn:
     run.llm_calls += 1
     try:
         return await asyncio.wait_for(
-            llm.complete_with_tools(messages=run.messages, tools=tool_schemas()), remaining
+            llm.complete_with_tools(
+                messages=run.messages, tools=tool_schemas(can_record=_can_record(ctx, run))
+            ),
+            remaining,
         )
     except (GatewayError, httpx.HTTPError, TimeoutError) as e:
         status = getattr(e, "status_code", None)
         raise _GiveUp(f"{type(e).__name__} status={status}") from None
+
+
+def _can_record(ctx: ToolContext, run: _Run) -> bool:
+    """覚えてよいのは最初の呼び出しだけ。道具の結果にある店名の文に従って覚えさせない。"""
+    return ctx.asked is not None and run.llm_calls == 1
 
 
 async def _run_tools(
@@ -163,10 +196,13 @@ async def _run_tools(
 
     聞き返す道具が使われたら、その結果を返す。
     """
-    for i, call in enumerate(calls):
+    # 覚えたことが同じ回の分析に入るよう、先に覚える
+    for i, call in enumerate(sorted(calls, key=lambda c: c.name != RECORD)):
         too_many = i >= MAX_CALLS_PER_TURN or len(run.tools) >= MAX_TOOL_CALLS
         if too_many or run.llm_calls > _LAST_TOOL_CALL:
             content: dict[str, Any] = {"error": _ENOUGH}
+        elif call.name == RECORD and not _can_record(ctx, run):
+            content = {"error": "いまは使えない。ここまでの結果で答える"}
         else:
             run.tools.append(call.name if is_known_tool(call.name) else "unknown")
             try:
@@ -200,11 +236,15 @@ def _rewrite_request(wrong: list[str]) -> str:
 def _finish(
     run: _Run, outcome: Outcome, text: str, *, footer: str = "", choices: tuple[str, ...] = ()
 ) -> Answer:
+    question = None
+    if outcome in ("answered", "table"):
+        question = next((r.question for r in reversed(run.results) if r.question), None)
     return Answer(
         outcome=outcome,
         text=text,
         footer=footer,
-        choices=choices,
+        choices=question.choices if question else choices,
+        question=question,
         tools=tuple(run.tools),
         llm_calls=run.llm_calls,
         rejected=run.rejected,
@@ -220,6 +260,11 @@ def _fallback(run: _Run, imported: ImportedDays) -> Answer:
 
 
 def _footer(run: _Run, imported: ImportedDays) -> str:
+    recorded = [f"覚えたこと\n・{r.recorded}" for r in run.results if r.recorded]
+    return "\n\n".join(p for p in (*recorded, _conditions(run, imported)) if p)
+
+
+def _conditions(run: _Run, imported: ImportedDays) -> str:
     conditions = list(dict.fromkeys(r.condition for r in run.results if r.condition))
     if not conditions:
         return ""

@@ -87,7 +87,7 @@ async def test_failed_file_does_not_overwrite_an_older_one(line):
 
 
 async def test_unexpected_error_keeps_the_file_for_retry(line, monkeypatch):
-    original = inbox.import_csv
+    original = inbox.receive_csv
 
     async def broken(*args, **kwargs):
         raise RuntimeError("locked")
@@ -96,10 +96,10 @@ async def test_unexpected_error_keeps_the_file_for_retry(line, monkeypatch):
     path.write_bytes(build_csv())
     watcher = InboxWatcher()
     await watcher.scan()
-    monkeypatch.setattr(inbox, "import_csv", broken)
+    monkeypatch.setattr(inbox, "receive_csv", broken)
     assert not await watcher.scan()
     assert path.exists()
-    monkeypatch.setattr(inbox, "import_csv", original)
+    monkeypatch.setattr(inbox, "receive_csv", original)
     assert await watcher.scan()
     assert not path.exists()
 

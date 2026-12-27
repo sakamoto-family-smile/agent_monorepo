@@ -11,10 +11,10 @@ from models.db import Transaction
 from repositories.transaction import counted_conditions
 from services.analyst.coverage import Span
 from services.analyst.params import Filters
+from services.analyst.questions import UNCATEGORIZED
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-UNCATEGORIZED = "未分類"
 WEEKDAYS = ("月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日")
 
 

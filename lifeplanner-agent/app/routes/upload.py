@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from datetime import date
 
+from agents.asset_csv import is_asset_csv
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from services.auth import get_household_id
 from services.database import get_session_dep
 from services.import_service import MAX_CSV_BYTES, import_csv
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api", tags=["upload"])
 
@@ -49,6 +49,12 @@ async def upload_csv(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Empty file",
+        )
+
+    if is_asset_csv(raw):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="資産推移の CSV は LINE か inbox から取り込んでください",
         )
 
     from instrumentation import emit_error

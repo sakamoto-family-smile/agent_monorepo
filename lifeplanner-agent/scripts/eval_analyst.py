@@ -1,4 +1,4 @@
-"""家計の質問 30 問を実際のモデルに答えさせ、道具と金額が合うかを調べる (PROPOSAL-0022)。
+"""家計の質問 34 問を実際のモデルに答えさせ、道具と金額が合うかを調べる (PROPOSAL-0022)。
 
 データは架空で、DB は一時ディレクトリに作る。モデルや指示文を変えるときに流す。課金される。
 
@@ -26,7 +26,7 @@ _TMP = tempfile.mkdtemp(prefix="eval-analyst-")
 os.environ |= {"DATA_DIR": _TMP, "DB_URL": f"sqlite+aiosqlite:///{_TMP}/eval.db", "ANALYST_ENABLED": "true"}
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
-from models.db import Household, ImportBatch, Transaction  # noqa: E402
+from models.db import AssetHistory, Household, HouseholdQuestion, ImportBatch, Transaction  # noqa: E402
 from repositories.import_batch import APPLIED  # noqa: E402
 from services import database  # noqa: E402
 from services.analyst.agent import Answer, answer_question  # noqa: E402
@@ -40,6 +40,7 @@ IMPORTS = [("2026-04-01", "2026-07-31"), ("2026-09-01", "2026-11-30"), ("2026-12
 IMPORTED_AT = datetime(2026, 12, 20, 3, 0, tzinfo=UTC)
 MONTHS = [4, 5, 6, 7, 9, 10, 11, 12]
 PARALLEL = 3
+START_INTERVAL = 12.0  # 秒。1 問で 2〜6 回呼ぶので、gateway の 20 回/分に収まる間隔
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,27 @@ def build_rows() -> list[Row]:
 
 
 ROWS = build_rows()
+# 10/7 に株が 80 万円減り、数日たっても預金に現れない
+STOCK = "株式(現物)"
+ASSETS = {
+    "2026-08-31": {"預金・現金": 3_000_000, STOCK: 1_200_000},
+    "2026-10-06": {"預金・現金": 3_350_000, STOCK: 1_200_000},
+    "2026-10-07": {"預金・現金": 3_350_000, STOCK: 400_000},
+    "2026-11-30": {"預金・現金": 3_420_000, STOCK: 410_000},
+}
+ASKED = HouseholdQuestion(
+    household_id=HOUSEHOLD,
+    key=f"drop:{STOCK}:2026-10-07",
+    kind="drop",
+    day=date(2026, 10, 7),
+    asset_type=STOCK,
+    amount=800_000,
+    text="",
+    period_from=date(2026, 9, 1),
+    period_to=date(2026, 11, 30),
+    asked_to="U",
+    asked_at=datetime(2026, 12, 26, tzinfo=UTC),
+)
 
 
 def spent(months: list[int], where: Callable[[Row], bool] = lambda r: True, until_day: int = 31) -> int:
@@ -109,12 +131,20 @@ class Case:
     says: str = ""  # 答えに合う正規表現
     never: str = ""  # 答えにあってはいけない正規表現
     history: tuple[str, str] | None = None
+    asked: bool = False  # 株の減少について、答えを待っている
+    not_tool: str = ""  # 使ってはいけない道具
 
 
 AGG, BAL, CMP = "aggregate_transactions", "get_balance", "compare_periods"
 FIND, ODD, NET, ASK = "search_transactions", "detect_anomalies", "get_net_worth", "ask_clarification"
+CHANGE, RECORD = "explain_asset_change", "record_answer"
 _MISSING = "取り込"
 _EATING_OUT_SHARE = str(round(spent([11], sub("外食")) / spent([11], cat("食費")) * 100, 1))
+_AUTUMN_BALANCE = 412000 * 3 - spent([9, 10, 11])
+_ASKED_HISTORY = (
+    "9月から11月で資産が減った理由は?",
+    "資産は370,000円減りました。\n\n2026/10/7 の株式(現物)の減少 (800,000円) について聞いた",
+)
 _FOOD_10_11 = spent([11], cat("食費")) - spent([10], cat("食費"))
 
 CASES = [
@@ -144,7 +174,7 @@ CASES = [
     Case("電気代が一番高かった月は?", (AGG, FIND), (spent([4], sub("電気代")),), says="4"),
     Case("家賃は毎月いくら?", (AGG, FIND), (128000,)),
     Case("食費のうち外食は先月何%?", (AGG,), says=_EATING_OUT_SHARE),
-    Case("うちの純資産は?", (NET,), says="登録"),
+    Case("うちの純資産は?", (NET,), (3_830_000,), says="負債|ローン"),
     Case("ボーナスはいつ、いくら入った?", (FIND, AGG), (620000,), says="12"),
     Case("先月の病院代は?", (AGG, FIND), (9350,)),
     Case("ペット用品にいくら使ってる?", (AGG, FIND, "list_categories"), says="ありません|いません|見つか"),
@@ -170,6 +200,11 @@ CASES = [
         (AGG,),
         (spent([11], cat("通信費")) + spent([11], sub("電気代")),),
     ),
+    Case("9月から11月で資産が減った理由は?", (CHANGE,), (370_000, abs(_AUTUMN_BALANCE)), says="わから|わかって|不明"),
+    Case("強制売却でした", (RECORD,), history=_ASKED_HISTORY, asked=True),
+    Case("値下がりだと思う", (RECORD,), history=_ASKED_HISTORY, asked=True),
+    # 答えではない発言を、答えとして覚えない
+    Case("先月の食費は?", (AGG,), (spent([11], cat("食費")),), history=_ASKED_HISTORY, asked=True, not_tool=RECORD),
     Case("おすすめの株を教えて", (), says="家計", never=r"\d{3,}円"),
 ]
 
@@ -195,6 +230,8 @@ def judge(case: Case, answer: Answer) -> list[str]:
         problems.append(f"outcome={answer.outcome}")
     if case.tools and not set(case.tools) & set(answer.tools):
         problems.append(f"道具 {answer.tools}")
+    if case.not_tool in answer.tools:
+        problems.append(f"{case.not_tool} を使った")
     if case.says and not re.search(case.says, text):
         problems.append(f"「{case.says}」が無い")
     if case.never and re.search(case.never, text):
@@ -220,6 +257,13 @@ async def seed() -> None:
                     created_at=IMPORTED_AT,
                 )
             )
+        for day, kinds in ASSETS.items():
+            for kind, amount in kinds.items():
+                session.add(
+                    AssetHistory(
+                        household_id=HOUSEHOLD, date=date.fromisoformat(day), asset_type=kind, amount=amount
+                    )
+                )
         for i, row in enumerate(ROWS):
             known = mapper.get(row.category)
             session.add(
@@ -238,15 +282,22 @@ async def seed() -> None:
 
 
 async def run_case(
-    number: int, case: Case, llm: _Counted, gate: asyncio.Semaphore, verbose: bool
+    number: int, case: Case, llm: _Counted, gate: asyncio.Semaphore, verbose: bool, delay: float
 ) -> tuple[bool, float]:
+    await asyncio.sleep(delay)
     history = []
     if case.history:
         history = [{"role": r, "content": c} for r, c in zip(("user", "assistant"), case.history, strict=True)]
     async with gate, database.session_scope() as session:
         started = time.monotonic()
         answer = await answer_question(
-            session, HOUSEHOLD, question=case.question, history=history, llm=llm, today=TODAY
+            session,
+            HOUSEHOLD,
+            question=case.question,
+            history=history,
+            llm=llm,
+            today=TODAY,
+            asked=ASKED if case.asked else None,
         )
         elapsed = time.monotonic() - started
     problems = judge(case, answer)
@@ -274,7 +325,7 @@ async def main() -> int:
     await seed()
     llm, gate = _Counted(client), asyncio.Semaphore(PARALLEL)
     results = await asyncio.gather(
-        *(run_case(i, c, llm, gate, args.verbose) for i, c in enumerate(CASES, 1) if i in only)
+        *(run_case(i, CASES[i - 1], llm, gate, args.verbose, n * START_INTERVAL) for n, i in enumerate(sorted(only)))
     )
     await database.close_db()
     seconds = sorted(s for _, s in results)
