@@ -6,13 +6,14 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
+import config
 from repositories.conversation import add_exchange, recent_messages
 from repositories.household_question import latest_asked, save_asked
 from services.analyst.agent import Answer, answer_question
 from services.analyst.claude_plan import ClaudePlan
 from services.analyst.coverage import JST
 from services.analyst.gateway import ToolLLM
-from services.line_client import LineBotClient, LineTextEvent
+from services.line_client import LineBotClient, LineTextEvent, LinkButton
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -103,19 +104,27 @@ async def _show_loading(event: LineTextEvent, line_client: LineBotClient) -> Non
 async def _send(
     event: LineTextEvent, answer: Answer, line_client: LineBotClient, *, can_reply: bool
 ) -> None:
+    link = _page_link(answer)
     if can_reply:
         try:
             await line_client.reply_text(
                 reply_token=event.reply_token,
                 text=answer.full_text,
                 quick_replies=answer.choices,
+                link=link,
             )
             return
         except Exception as e:
             logger.warning("LINE reply failed; sending as push: %s", type(e).__name__)
     await line_client.push_text(
-        line_user_id=event.line_user_id, text=answer.full_text, quick_replies=answer.choices
+        line_user_id=event.line_user_id, text=answer.full_text, quick_replies=answer.choices, link=link
     )
+
+
+def _page_link(answer: Answer) -> LinkButton | None:
+    if not config.settings.web_url or answer.outcome not in ("answered", "table"):
+        return None
+    return LinkButton(label="グラフで見る", url=config.settings.web_url)
 
 
 def _record(answer: Answer, elapsed: float) -> None:

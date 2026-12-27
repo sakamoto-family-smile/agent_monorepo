@@ -1,0 +1,59 @@
+.hero { font-size: clamp(38px, 11vw, 60px); line-height: 1.1; font-weight: 700; letter-spacing: -.02em; margin: 2px 0 6px; }
+.hero i { font-style: normal; font-size: .45em; font-weight: 600; margin-left: .15em; letter-spacing: 0; }
+.delta { font-size: 15px; margin: 0 0 18px; }
+.delta b { font-size: 18px; }
+.spark { width: 84px; padding-left: 10px; }
+.spark svg { width: 74px; height: 26px; display: block; overflow: visible; }
+.day { width: 56px; }
+
+/* 増減の要因 */
+.factor { padding: 11px 0; border-top: 1px solid var(--rule); }
+.factor p { margin: 0; display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.factor p b { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.track { position: relative; height: 16px; margin: 7px 0 4px; }
+.track::before { content: ""; position: absolute; left: var(--zero); top: -3px; bottom: -3px; width: 1px; background: var(--ink3); }
+.track span { position: absolute; top: 0; bottom: 0; }
+.up { background: var(--plus); border-radius: 0 4px 4px 0; }
+.down { background: var(--minus); border-radius: 4px 0 0 4px; }
+.sum { border-top: 2px solid var(--rule-strong); }
+
+/* わからない動き */
+.ask { background: var(--note); color: var(--note-ink); padding: 14px 16px; border-radius: 4px; margin-top: 16px; }
+.ask p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.ask a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  background: var(--note-ink);
+  color: var(--note);
+  text-decoration: none;
+  border-radius: 4px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.ask a:hover { text-decoration: underline; }
+.unknown { fill: var(--note); stroke: var(--note-ink); stroke-width: 1.5; }
+svg .unknown-mark { fill: var(--note-ink); font-weight: 700; }
+
+/* 支出の内訳 */
+.cat > summary {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  font-size: 15px;
+  padding: 10px 0;
+  border-top: 1px solid var(--rule);
+  list-style: none;
+}
+.cat > summary::-webkit-details-marker { display: none; }
+.cat > summary:hover { background: color-mix(in srgb, var(--rule) 35%, transparent); }
+.cat .row { display: flex; justify-content: space-between; gap: 10px; }
+.cat .row span::before { content: "＋"; color: var(--ink3); margin-right: 4px; font-size: 12px; }
+.cat[open] .row span::before { content: "−"; }
+.cat .row b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cat small { color: var(--ink2); margin-left: 8px; font-weight: 400; }
+.bar { height: 10px; background: var(--bar); border-radius: 0 4px 4px 0; margin-top: 5px; }
+.cat dl { margin: 0 0 12px 20px; font-size: 13px; color: var(--ink2); }
+.cat dl div { display: flex; justify-content: space-between; padding: 3px 0; }
+.cat dd { margin: 0; font-variant-numeric: tabular-nums; }

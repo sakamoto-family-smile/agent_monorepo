@@ -7,11 +7,13 @@ from pathlib import Path
 from config import settings
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from household_page import PAGE as HOUSEHOLD_PAGE
 from instrumentation import (
     setup_observability,
     shutdown_observability,
     start_upload_loop,
 )
+from private_web import create_private_app, serve
 from services.analyst.gateway import is_misconfigured
 from services.database import close_db, init_db, init_engine
 from services.host_guard import HostGuardMiddleware
@@ -63,6 +65,19 @@ async def _scheduler() -> AsyncIterator[None]:
 
 
 @asynccontextmanager
+async def _private_web() -> AsyncIterator[None]:
+    """WEB_PORT のときだけ、グラフのページを API とは別のポートで出す。"""
+    if not settings.web_port:
+        yield
+        return
+    if not settings.web_allowed_users:
+        logger.warning("WEB_ALLOWED_USERS is empty; the web pages are refused to everyone")
+    web = create_private_app((HOUSEHOLD_PAGE,), allowed_users=settings.web_allowed_users)
+    async with serve(web, port=settings.web_port):
+        yield
+
+
+@asynccontextmanager
 async def lifespan(app: FastAPI):
     _ensure_data_dirs()
     _warn_if_nobody_allowed()
@@ -78,7 +93,7 @@ async def lifespan(app: FastAPI):
     await start_upload_loop()
     logger.info("Lifeplanner Agent started (env=%s)", settings.app_env)
     try:
-        async with _scheduler():
+        async with _scheduler(), _private_web():
             yield
     finally:
         await shutdown_observability()

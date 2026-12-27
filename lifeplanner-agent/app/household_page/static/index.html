@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>うちの家計</title>
+<link rel="stylesheet" href="/static/base.css">
+<link rel="stylesheet" href="page.css">
+<script type="module" src="page.js"></script>
+</head>
+<body>
+<header>
+  <h1>うちの家計<small id="asof"></small></h1>
+  <div class="seg" role="group" aria-label="期間">
+    <button type="button" data-period="3">3か月</button>
+    <button type="button" data-period="6">6か月</button>
+    <button type="button" data-period="12">1年</button>
+  </div>
+</header>
+<main>
+  <p class="message" id="message" role="status">読み込んでいます…</p>
+  <section hidden>
+    <h2>資産の合計</h2>
+    <p class="sub" id="noassets" hidden>この期間は、資産の残高がまだありません。資産の推移の CSV を取り込むと出ます。</p>
+    <div id="assets">
+      <p class="hero" id="hero"></p>
+      <p class="delta" id="delta"></p>
+      <div class="chart" id="trend"></div>
+      <table id="types"></table>
+    </div>
+  </section>
+  <section hidden>
+    <h2>なぜ増えた・減った？</h2>
+    <p class="sub" id="whysub"></p>
+    <div id="factors"></div>
+    <div id="ask"></div>
+  </section>
+  <section hidden>
+    <h2>月ごとの収支</h2>
+    <p class="sub" id="monthsub"></p>
+    <div class="key"><span class="plus">収入</span><span class="minus">支出</span><span class="dot">差し引き</span></div>
+    <div class="chart" id="months"></div>
+    <details id="mdetails"><summary>数字の表で見る</summary><table id="mtable"></table></details>
+  </section>
+  <section hidden>
+    <h2>何に使った？</h2>
+    <p class="sub" id="catsub"></p>
+    <div id="cats"></div>
+  </section>
+  <section class="wide" hidden>
+    <h2>大きい買い物</h2>
+    <p class="sub" id="largesub"></p>
+    <table id="large"></table>
+  </section>
+</main>
+</body>
+</html>

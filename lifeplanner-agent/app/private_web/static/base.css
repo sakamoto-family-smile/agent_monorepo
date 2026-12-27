@@ -1,0 +1,139 @@
+/* どのページでも使う見た目。色はここの変数だけを使う */
+:root {
+  color-scheme: light;
+  --page: #e9eee8;
+  --paper: #fbfcfa;
+  --ink: #14231c;
+  --ink2: #485850;
+  --ink3: #66746c;
+  --rule: #d3dcd4;
+  --rule-strong: #14231c;
+  --bar: #8ba096;
+  --plus: #2a78d6;
+  --minus: #e34948;
+  --note: #fff3cf;
+  --note-ink: #4a3a05;
+  --sans: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0e1311;
+    --paper: #171d1a;
+    --ink: #eaf0ec;
+    --ink2: #b4c0b9;
+    --ink3: #8d9a93;
+    --rule: #2c3631;
+    --rule-strong: #b4c0b9;
+    --bar: #61756b;
+    --plus: #3987e5;
+    --minus: #e66767;
+    --note: #3a3010;
+    --note-ink: #f6e4ab;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 400 15px/1.6 var(--sans);
+  -webkit-text-size-adjust: 100%;
+}
+header, main { max-width: 1120px; margin: auto; }
+header {
+  padding: max(16px, env(safe-area-inset-top)) 20px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  align-items: center;
+  justify-content: space-between;
+}
+h1 { font-size: 17px; margin: 0; letter-spacing: .04em; }
+h1 small { font-weight: 400; color: var(--ink2); font-size: 12px; margin-left: 10px; letter-spacing: 0; }
+main { background: var(--paper); border-top: 6px solid var(--ink); display: grid; }
+section { padding: 24px 20px 28px; border-bottom: 1px solid var(--rule); min-width: 0; }
+h2 { font-size: 16px; margin: 0 0 2px; }
+.sub { color: var(--ink2); font-size: 13px; margin: 0 0 14px; }
+.message { grid-column: 1 / -1; margin: 0; padding: 32px 20px; }
+.muted { color: var(--ink2); font-size: 12px; display: block; }
+:focus-visible { outline: 3px solid var(--plus); outline-offset: -3px; }
+
+/* 期間などの切り替え */
+.seg { display: inline-flex; border: 1px solid var(--rule-strong); border-radius: 4px; overflow: hidden; }
+.seg button {
+  all: unset;
+  cursor: pointer;
+  padding: 0 16px;
+  min-height: 44px;
+  font-size: 14px;
+  display: grid;
+  place-items: center;
+}
+.seg button + button { border-left: 1px solid var(--rule-strong); }
+.seg button[aria-pressed=true] { background: var(--ink); color: var(--paper); font-weight: 600; }
+.seg button:hover:not([aria-pressed=true]) { background: var(--rule); }
+.seg button:focus-visible { outline: 3px solid var(--plus); outline-offset: -3px; }
+
+/* グラフ */
+.chart { position: relative; touch-action: pan-y; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--ink2); font: 12px var(--sans); }
+.tip {
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 7px 10px;
+  border-radius: 4px;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity .12s;
+  z-index: 2;
+}
+.tip b { font-size: 14px; display: block; }
+.key { display: flex; gap: 16px; font-size: 12px; color: var(--ink2); margin-bottom: 8px; }
+.key span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--ink);
+}
+.key .plus::before { background: var(--plus); }
+.key .minus::before { background: var(--minus); }
+.key .dot::before { border-radius: 50%; }
+
+/* 表 */
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+td, th { padding: 9px 0; border-top: 1px solid var(--rule); text-align: left; font-weight: 400; vertical-align: middle; }
+th[scope=col] { color: var(--ink2); font-size: 12px; border-top: 0; padding: 4px 0; }
+.n { text-align: right; white-space: nowrap; padding-left: 10px; }
+details > summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--ink2);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (min-width: 860px) {
+  main { grid-template-columns: 1.25fr 1fr; }
+  section { padding: 30px 32px; }
+  section:nth-of-type(odd):not(.wide) { border-right: 1px solid var(--rule); }
+  .wide { grid-column: 1 / -1; }
+  header { padding-inline: 32px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tip { transition: none; }
+}

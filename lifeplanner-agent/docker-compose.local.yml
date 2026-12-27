@@ -32,6 +32,9 @@ services:
       # 家計の API は認証を持たず、同じ Mac のほかのコンテナからも 127.0.0.1 経由で届くので、閉じておく。
       # 手元から使うときだけ LIFEPLANNER_API_ENABLED=true make local-up-private
       HOUSEHOLD_API_ENABLED: ${LIFEPLANNER_API_ENABLED:-false}
+      # グラフのページ。見る人の確認は Tailscale が付けるヘッダなので、このポートは下の ports に足さないこと
+      # (足すと、同じ Mac のほかのコンテナがヘッダを偽って家計を読める)
+      WEB_PORT: 8081
     # データの所有者と揃える (make が HOST_UID/HOST_GID を渡す)
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     # 手元からの確認用に localhost にだけ出す (LAN には出さない)。外部公開は tailscale が担う
@@ -59,8 +62,9 @@ services:
         max-size: 10m
         max-file: "5"
 
-  # LINE の Webhook のパスだけを Tailscale Funnel で公開する (config/tailscale-serve.json)。
+  # LINE の Webhook のパスだけを Tailscale Funnel で公開する (config/tailscale-serve.json の 443)。
   # 家計の API は認証を持たないので、ほかのパスは公開しないこと。
+  # 8443 はグラフのページで、Tailscale につないだ端末からだけ届く。AllowFunnel に入れないこと。
   # 他のエージェントとは別のノード (別ホスト名) にする。profile `public` を付けたときだけ起動する
   tailscale:
     image: tailscale/tailscale:v1.90.6

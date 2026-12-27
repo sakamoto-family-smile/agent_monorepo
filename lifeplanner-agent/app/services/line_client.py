@@ -52,6 +52,14 @@ class LineFileEvent:
 LineEvent = LineTextEvent | LineFileEvent
 
 
+@dataclass(frozen=True)
+class LinkButton:
+    """押すと URL を開くボタン。"""
+
+    label: str
+    url: str
+
+
 # ---------------------------------------------------------------------------
 # クライアント抽象
 # ---------------------------------------------------------------------------
@@ -64,16 +72,16 @@ class LineBotClient(Protocol):
         """署名検証 + イベントパース。失敗時は InvalidSignatureError を raise。"""
 
     async def reply_text(
-        self, *, reply_token: str, text: str, quick_replies: tuple[str, ...] = ()
+        self, *, reply_token: str, text: str, quick_replies: tuple[str, ...] = (), link: LinkButton | None = None
     ) -> None:
-        """quick_replies は押すとその文を送るボタン。"""
+        """quick_replies は押すとその文を送るボタン。link はその前に並ぶ。"""
 
     async def reply_flex(
         self, *, reply_token: str, alt_text: str, contents: dict
     ) -> None: ...
 
     async def push_text(
-        self, *, line_user_id: str, text: str, quick_replies: tuple[str, ...] = ()
+        self, *, line_user_id: str, text: str, quick_replies: tuple[str, ...] = (), link: LinkButton | None = None
     ) -> None: ...
 
     async def show_loading(self, *, line_user_id: str, seconds: int) -> None:
@@ -103,20 +111,20 @@ def _trim(text: str) -> str:
     return text if len(text) <= 4900 else text[:4900] + "\n…（以下省略）"
 
 
-def _text_message(text: str, quick_replies: tuple[str, ...]):
+def _text_message(text: str, quick_replies: tuple[str, ...], link: LinkButton | None = None):
     from linebot.v3.messaging import (
         MessageAction,
         QuickReply,
         QuickReplyItem,
         TextMessage,
+        URIAction,
     )
 
-    if not quick_replies:
+    actions = [URIAction(label=link.label[:_QUICK_REPLY_LABEL_MAX], uri=link.url)] if link else []
+    actions += [MessageAction(label=q[:_QUICK_REPLY_LABEL_MAX], text=q) for q in quick_replies]
+    if not actions:
         return TextMessage(text=_trim(text))
-    items = [
-        QuickReplyItem(action=MessageAction(label=q[:_QUICK_REPLY_LABEL_MAX], text=q))
-        for q in quick_replies[:_QUICK_REPLY_MAX]
-    ]
+    items = [QuickReplyItem(action=a) for a in actions[:_QUICK_REPLY_MAX]]
     return TextMessage(text=_trim(text), quick_reply=QuickReply(items=items))
 
 
@@ -190,7 +198,7 @@ class LineBotSdkClient:
         return result
 
     async def reply_text(
-        self, *, reply_token: str, text: str, quick_replies: tuple[str, ...] = ()
+        self, *, reply_token: str, text: str, quick_replies: tuple[str, ...] = (), link: LinkButton | None = None
     ) -> None:
         from linebot.v3.messaging import ReplyMessageRequest
 
@@ -201,7 +209,7 @@ class LineBotSdkClient:
         await self._messaging.reply_message(
             ReplyMessageRequest(
                 reply_token=reply_token,
-                messages=[_text_message(text, quick_replies)],
+                messages=[_text_message(text, quick_replies, link)],
             )
         )
 
@@ -228,12 +236,12 @@ class LineBotSdkClient:
         )
 
     async def push_text(
-        self, *, line_user_id: str, text: str, quick_replies: tuple[str, ...] = ()
+        self, *, line_user_id: str, text: str, quick_replies: tuple[str, ...] = (), link: LinkButton | None = None
     ) -> None:
         from linebot.v3.messaging import PushMessageRequest
 
         await self._messaging.push_message(
-            PushMessageRequest(to=line_user_id, messages=[_text_message(text, quick_replies)])
+            PushMessageRequest(to=line_user_id, messages=[_text_message(text, quick_replies, link)])
         )
 
     async def show_loading(self, *, line_user_id: str, seconds: int) -> None:
