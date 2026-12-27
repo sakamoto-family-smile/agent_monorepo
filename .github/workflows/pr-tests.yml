@@ -33,6 +33,7 @@ jobs:
       video_understanding:  ${{ steps.detect.outputs.video_understanding }}
       llm_eval:             ${{ steps.detect.outputs.llm_eval }}
       stock_factors:        ${{ steps.detect.outputs.stock_factors }}
+      secret_form:          ${{ steps.detect.outputs.secret_form }}
       couple_roster_bot:    ${{ steps.detect.outputs.couple_roster_bot }}
     steps:
       - uses: actions/checkout@v4
@@ -149,11 +150,39 @@ jobs:
             echo "llm_eval=false" >> "$GITHUB_OUTPUT"
           fi
 
+          if echo "$CHANGED" | grep -q '^secret-form/'; then
+            echo "secret_form=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "secret_form=false" >> "$GITHUB_OUTPUT"
+          fi
+
           if echo "$CHANGED" | grep -q '^stock-factors/'; then
             echo "stock_factors=true" >> "$GITHUB_OUTPUT"
           else
             echo "stock_factors=false" >> "$GITHUB_OUTPUT"
           fi
+
+  # ── secret-form ────────────────────────────────────────────────────────────
+  # 標準ライブラリだけで動く。macOS 標準の python3 (3.9) で使うので、その版で試す
+  test-secret-form:
+    name: Test / secret-form
+    needs: detect-changes
+    if: needs.detect-changes.outputs.secret_form == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: secret-form
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Run tests
+        run: uv run --no-project --python 3.9 python -m unittest
 
   # ── security-platform ──────────────────────────────────────────────────────
   test-security-platform:
@@ -1159,6 +1188,7 @@ jobs:
       - test-kanie-lab-agent
       - test-stock-analysis-agent
       - test-lifeplanner-agent
+      - test-secret-form
       - test-hotcook-agent
       - test-piyolog-analytics
       - test-tech-news-agent
