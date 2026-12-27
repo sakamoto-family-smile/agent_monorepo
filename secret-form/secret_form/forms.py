@@ -42,6 +42,7 @@ class Form:
 
 LINE_CONSOLE = Link("LINE Developers を開く", "https://developers.line.biz/console/")
 GITHUB_TOKENS = Link("GitHub のトークン画面を開く", "https://github.com/settings/personal-access-tokens")
+CLAUDE_TOKEN_DOCS = Link("トークンの作り方を開く", "https://code.claude.com/docs/en/authentication")
 BRAVE_KEYS = Link("Brave Search API を開く", "https://api-dashboard.search.brave.com/app/keys")
 EDINET_KEYS = Link("EDINET API を開く", "https://api.edinet-fsa.go.jp/api/auth/index.aspx?mode=1")
 
@@ -98,7 +99,19 @@ FORMS: dict[str, Form] = {
     "household": Form(
         title="家計ボットの設定",
         env_file="lifeplanner-agent/config/local.env",
-        fields=(_line_secret(), _line_token(), _line_user("ALLOWED_LINE_USER_IDS", has_member_label=True)),
+        fields=(
+            _line_secret(),
+            _line_token(),
+            _line_user("ALLOWED_LINE_USER_IDS", has_member_label=True),
+            Field(
+                name="CLAUDE_CODE_OAUTH_TOKEN",
+                label="Claude の定額プランのトークン",
+                where="Mac のターミナルで claude setup-token を実行した結果",
+                pattern=r"sk-ant-oat01-[A-Za-z0-9_-]{60,200}",
+                hint="トークンは sk-ant-oat01- で始まります (改行が入っていないか確かめてください)",
+                link=CLAUDE_TOKEN_DOCS,
+            ),
+        ),
     ),
     "stock": Form(
         title="株ボットの設定",

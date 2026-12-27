@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from repositories.conversation import add_exchange, recent_messages
 from repositories.household_question import latest_asked, save_asked
 from services.analyst.agent import Answer, answer_question
+from services.analyst.claude_plan import ClaudePlan
 from services.analyst.coverage import JST
 from services.analyst.gateway import ToolLLM
 from services.line_client import LineBotClient, LineTextEvent
@@ -33,7 +34,7 @@ async def reply_to_question(
     household_id: str,
     session: AsyncSession,
     line_client: LineBotClient,
-    llm: ToolLLM,
+    llm: ToolLLM | ClaudePlan,
 ) -> None:
     question = event.text.strip()
     if not question:

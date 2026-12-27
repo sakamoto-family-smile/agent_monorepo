@@ -39,7 +39,8 @@ services:
       - "127.0.0.1:${LIFEPLANNER_LOCAL_PORT:-8004}:8080"
     volumes:
       - ${LIFEPLANNER_LOCAL_DATA_DIR:-./data/local}:/data
-    mem_limit: 512m
+    # ANALYST_BACKEND=claude では、質問のたびに Claude Code の CLI が動く (同時に 2 つまで)
+    mem_limit: 1536m
     restart: unless-stopped
     # 応答のあとの処理 (LLM の呼び出しは最大 60 秒) が終わるのを待ってから止める
     stop_grace_period: 90s

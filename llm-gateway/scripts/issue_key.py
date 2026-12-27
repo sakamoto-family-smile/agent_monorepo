@@ -4,6 +4,7 @@
         --env-file ../stock-analysis-agent/config/local.env
 
 キーは --env-file の LLM_GATEWAY_KEY に書き込み、画面には出さない (--env-file を省くと標準出力に出す)。
+--update は、発行し直さずに、--env-file にあるキーの許可する別名だけを替える。
 マスターキーは config/gateway.env から読む。標準ライブラリだけで動く。
 """
 
@@ -56,19 +57,19 @@ def build_request(alias: str, models: list[str], budget: float, rpm: int) -> dic
     }
 
 
-def generate(url: str, master_key: str, body: dict) -> str:
+def post(url: str, master_key: str, body: dict) -> dict:
     req = urllib.request.Request(
-        f"{url}/key/generate",
+        url,
         data=json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {master_key}", "Content-Type": "application/json"},
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as res:  # nosec B310  URL は引数で渡すローカルの gateway
-            return json.load(res)["key"]
+            return json.load(res)
     except urllib.error.HTTPError as e:
         # 応答本文にキーは含まれない (失敗時)
-        raise SystemExit(f"キーの発行に失敗しました: HTTP {e.code} {e.read().decode()[:300]}") from None
+        raise SystemExit(f"キーの発行・変更に失敗しました: HTTP {e.code} {e.read().decode()[:300]}") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -81,13 +82,25 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gateway-env", type=Path, default=ROOT / "config" / "gateway.env")
     p.add_argument("--env-file", type=Path, help="発行したキーを書き込むファイル")
     p.add_argument("--env-name", default=ENV_KEY, help=f"書き込む変数名 (既定 {ENV_KEY})")
+    p.add_argument("--update", action="store_true", help="--env-file にあるキーの許可する別名だけを替える")
     args = p.parse_args(argv)
+    if args.update and not args.env_file:
+        p.error("--update には --env-file が必要です")
 
     master_key = read_env(args.gateway_env).get("LITELLM_MASTER_KEY") or os.getenv("LITELLM_MASTER_KEY", "")
     if not master_key:
         raise SystemExit(f"LITELLM_MASTER_KEY が {args.gateway_env} にありません")
     models = [m.strip() for m in args.models.split(",") if m.strip()]
-    key = generate(args.url, master_key, build_request(args.alias, models, args.budget, args.rpm))
+    if args.update:
+        key = read_env(args.env_file).get(args.env_name)
+        if not key:
+            raise SystemExit(f"{args.env_file} に {args.env_name} がありません")
+        post(f"{args.url}/key/update", master_key, {"key": key, "models": models})
+        print(f"{args.env_name} の許可を替えました (models={','.join(models)})")
+        return 0
+
+    body = build_request(args.alias, models, args.budget, args.rpm)
+    key = post(f"{args.url}/key/generate", master_key, body)["key"]
 
     if args.env_file:
         set_env_value(args.env_file, args.env_name, key)

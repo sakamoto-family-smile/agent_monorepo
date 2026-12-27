@@ -5,13 +5,13 @@ LINE のトークンのような秘密の値を、iPhone から Mac の設定フ
 
 ```bash
 cd secret-form
-python3 -m secret_form household                                      # 家計ボットの 3 項目と表示名
+python3 -m secret_form household                                      # 家計ボットの 4 項目と表示名
 python3 -m secret_form household --only LINE_CHANNEL_ACCESS_TOKEN     # トークンの更新だけ
 ```
 
 | 名前 | 書き込む先 | 入れるもの |
 |---|---|---|
-| `household` | `lifeplanner-agent/config/local.env` | LINE、使う人 |
+| `household` | `lifeplanner-agent/config/local.env` | LINE、使う人、Claude の定額プランのトークン |
 | `stock` | `stock-analysis-agent/config/local.env` | LINE、使う人、Brave、EDINET |
 | `fujisawa` | `fujisawa-info-bot/config/local.env` | LINE |
 | `golf-notes` | `golf-notes-agent/config/local.env` | LINE、使う人 |

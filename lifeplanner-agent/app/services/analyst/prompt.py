@@ -39,7 +39,7 @@ _TEMPLATE = """\
 _ASKED = """
 
 あなたは前にこの人へ「{what} ({amount:,}円) は何か」と聞きました。{status}
-今の発言がその答えなら、まず record_answer で覚え、そのときと同じ期間 ({start} から {end}) で\
+今の発言がその答えなら、まず record_answer だけを呼んで覚え (ほかの道具と同時に呼ばない)、次にそのときと同じ期間 ({start} から {end}) で\
 explain_asset_change を呼び直して、変わった点を答える。答えでなければ、ふつうに質問に答える。"""
 
 

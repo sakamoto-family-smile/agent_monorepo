@@ -41,7 +41,10 @@ def _warn_if_nobody_allowed() -> None:
 
 def _warn_if_analyst_misconfigured() -> None:
     if is_misconfigured():
-        logger.warning("ANALYST_ENABLED but LLM_GATEWAY_URL or LLM_GATEWAY_KEY is empty; questions are not answered")
+        logger.warning(
+            "ANALYST_ENABLED but the settings are incomplete (LLM_GATEWAY_URL, LLM_GATEWAY_KEY, "
+            "ANALYST_BACKEND, CLAUDE_CODE_OAUTH_TOKEN for claude); questions are not answered"
+        )
 
 
 @asynccontextmanager

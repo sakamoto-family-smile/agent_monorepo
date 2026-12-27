@@ -22,6 +22,7 @@ dependencies = [
     # ANALYTICS_STORAGE_BACKEND=gcs のとき GCSPayloadWriter / GCSTransport が import される。
     "analytics-platform[gcs]",
     "llm-client",
+    "claude-agent-sdk>=0.2.174",
 ]
 
 [tool.uv.sources]
