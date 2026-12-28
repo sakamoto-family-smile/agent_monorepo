@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 from models.db import Receipt
-from repositories.receipt import being_fixed, latest_sent, unread_receipts, unsure_receipts
+from repositories.receipt import being_fixed, latest_sent, unconfirmed_receipts, unread_receipts, unsure_receipts
 from services.receipts.content import dump, load, restore, save, show
 from services.receipts.fixes import HOW_TO_FIX, FixError, apply_fixes, parse_fixes
-from services.receipts.parse import problems
+from services.receipts.parse import CUT_OFF, problems
 from services.receipts.reading import (
     CANCEL,
     CHECK,
@@ -20,6 +20,7 @@ from services.receipts.reading import (
     RETAKE,
     RIGHT,
     SEPARATE,
+    UNCONFIRMED,
     Reply,
     ask_if_retake,
     describe,
@@ -34,6 +35,8 @@ CANCEL_WITHIN = timedelta(days=1)
 # 「直す」のあと、続けて送られた文を直しとして受け取る時間
 FIX_WITHIN = timedelta(hours=1)
 NOTHING_TO_FIX = "確かめられるレシートはありません。"
+ALL_CONFIRMED = "確かめていないレシートはありません。"
+MAX_LISTED = 10
 
 _PATTERNS = {
     CANCEL: re.compile(r"レシート\s*取り?消し?"),
@@ -42,6 +45,7 @@ _PATTERNS = {
     SEPARATE: re.compile(r"レシート\s*別の買い物(?:\s*(\d{1,9}))?"),
     RIGHT: re.compile(r"レシート\s*合って(?:い?ます|る)(?:\s*(\d{1,9}))?"),
     FIX: re.compile(r"レシート\s*直す(?:\s*(\d{1,9}))?"),
+    UNCONFIRMED: re.compile(r"レシート\s*未確認(?:\s*(\d{1,9}))?"),
 }
 
 
@@ -66,6 +70,8 @@ async def answer_text(
         return await _cancel(session, household_id, line_user_id)
     if answer.kind == DISCARD:
         return await _discard_unread(session, household_id, line_user_id)
+    if answer.kind == UNCONFIRMED:
+        return await _show_unconfirmed(session, household_id, line_user_id, answer.receipt_id)
     if answer.kind in (RIGHT, FIX):
         receipt = await _readable(session, household_id, line_user_id, answer.receipt_id)
         if receipt is None:
@@ -135,7 +141,48 @@ async def _confirm(session: AsyncSession, receipt: Receipt) -> Reply:
     receipt.confirmed_at = datetime.now(UTC)
     receipt.fix_opened_at = None
     await session.commit()
-    return Reply(f"ありがとうございます。{describe(receipt)} を確かめ済みにしました。")
+    done = f"ありがとうございます。{describe(receipt)} を確かめ済みにしました。"
+    left = await unconfirmed_receipts(session, receipt.household_id, receipt.sent_by)
+    if not left:
+        return Reply(done)
+    shown = await _show_one(session, left, _next_of(left, receipt.id))
+    return Reply(f"{done}\n\n確かめていないレシートは、あと {len(left)}枚 です。\n{shown.text}", shown.quick_replies)
+
+
+async def _show_unconfirmed(
+    session: AsyncSession, household_id: str, line_user_id: str, receipt_id: int | None
+) -> Reply:
+    """番号が無ければ、一覧と、いちばん古いもの。"""
+    left = await unconfirmed_receipts(session, household_id, line_user_id)
+    if not left:
+        return Reply(ALL_CONFIRMED)
+    if receipt_id is not None:
+        return await _show_one(session, left, next((r for r in left if r.id == receipt_id), left[0]))
+    shown = await _show_one(session, left, left[0])
+    listed = [f"・{r.id} 番 {describe(r)}{' (要確認)' if r.status == CHECK else ''}" for r in left[:MAX_LISTED]]
+    if len(left) > MAX_LISTED:
+        listed.append(f"…ほか {len(left) - MAX_LISTED}枚")
+    head = "\n".join([f"確かめていないレシートが {len(left)}枚 あります。", *listed])
+    return Reply(f"{head}\n\n{shown.text}", shown.quick_replies)
+
+
+def _next_of(left: list[Receipt], receipt_id: int) -> Receipt:
+    """古い順に回す。最後まで行ったら最初に戻る。"""
+    return next((r for r in left if r.id > receipt_id), left[0])
+
+
+async def _show_one(session: AsyncSession, left: list[Receipt], receipt: Receipt) -> Reply:
+    read = await load(session, receipt)
+    found = problems(read, receipt.last_read_on)
+    if receipt.status == CHECK and not found:  # 切れていることは中身に残らない
+        found = (CUT_OFF,)
+    shown = show_receipt(receipt, read, found, f"【{receipt.id} 番】{describe(receipt)}")
+    old = await session.get(Receipt, receipt.duplicate_of) if receipt.duplicate_of else None
+    shown = with_retake_question(shown, receipt, old)
+    following = _next_of(left, receipt.id)
+    if following is receipt:
+        return shown
+    return Reply(shown.text, (*shown.quick_replies, f"{UNCONFIRMED} {following.id}"))
 
 
 async def _cancel(session: AsyncSession, household_id: str, line_user_id: str) -> Reply:

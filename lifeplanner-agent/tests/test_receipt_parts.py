@@ -246,3 +246,17 @@ async def test_reader_failure_hides_the_contents(ask, messages):
         await ask(*messages)
     assert "牛乳" not in str(e.value)
     assert e.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    ("change", "tax"),
+    [
+        ({"tax_printed": 32, "total": 432}, 32),  # カッコ書きの外税
+        ({"tax_printed": 29}, 0),  # 内税
+        ({"tax_printed": 32, "total": 500}, 0),  # 足しても合わなければ、そのまま要確認にする
+        ({"tax_added": 32, "tax_printed": 32, "total": 432}, 32),
+        ({"tax_printed": None}, 0),
+    ],
+)
+def test_printed_tax_is_added_only_when_it_explains_the_total(change, tax):
+    assert parse_output(output(payments=[], **change)).tax == tax

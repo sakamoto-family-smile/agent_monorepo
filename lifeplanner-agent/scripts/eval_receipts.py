@@ -1,4 +1,4 @@
-"""架空のレシート 20 枚を実際の Claude に読ませ、合計と品目が合うかを調べる (PROPOSAL-0022 4.4.7)。
+"""架空のレシート 22 枚を実際の Claude に読ませ、合計と品目が合うかを調べる (PROPOSAL-0022 4.4.7)。
 
 写真は scripts/receipt_images.py がその場で描く (macOS のフォントを使う)。指示文・画像の縮め方・モデルを変えるときに流す。
 定額プランの利用枠を使う。
@@ -74,6 +74,9 @@ SAMPLES = (
     Sample("切れている (短い)", "スーパーさくら", "2026-12-26 10:44", GROCERIES[:6], cut=True),
     Sample("切れている (長い)", "ひかりマート", "2026-12-27 10:44", GROCERIES + DAILY, cut=True),
     Sample("昔の日付", "八百屋たなか", "2026-02-03 16:20", GROCERIES[4:8]),
+    Sample("カッコ書きの外税", "生協みなと 駅前店", "2026-12-27 13:11",
+           (Item("鶏もも挽肉", 348, discount=70), *GROCERIES[4:10], DAILY[0]), tax_included=False, tax_note=True),
+    Sample("カッコ書きの内税", "生協みなと 本店", "2026-12-27 17:20", GROCERIES[2:8] + DAILY[1:2], tax_note=True),
 )  # fmt: skip
 
 
@@ -103,6 +106,7 @@ def check(sample: Sample, read: ReadReceipt | None) -> Checked:
             ("日時", f"{read.purchased_on} {read.purchased_time}", sample.when),
             ("店", read.store.replace(" ", ""), sample.store.replace(" ", "")),
             ("品目", _items(read.items), _items(sample.items)),
+            ("外税", read.tax, sample.tax),
             ("支払い", sorted(a for _, a in read.payments), sorted(a for _, a in sample.paid)),
         )
         if got != want

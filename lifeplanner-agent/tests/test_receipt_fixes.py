@@ -198,3 +198,36 @@ async def test_fixing_the_date_clears_a_wrong_duplicate(line, reader):  # noqa: 
     await _say(line, "レシート 直す 2")
     await _say(line, "日付 12/19")
     assert [r.duplicate_of for r in await _rows()] == [None, None]
+
+
+async def test_unconfirmed_receipts_are_shown_one_by_one(line, reader):  # noqa: F811
+    assert "ありません" in (await _say(line, "レシート 未確認"))["text"]
+    reader.results = [output(), output(store="ひかりマート", total=500, payments=[]), output(time="10:00", is_cut_off=True)]
+    assert "ほかに" not in (await _photo(line, shade=10))["text"]
+    await _photo(line, shade=60)
+    reply = await _photo(line, shade=110)
+    assert "確かめていないレシートが 2枚" in reply["text"]
+    assert reply["buttons"] == ("レシート 合っています 3", "レシート 直す 3", "レシート 未確認")
+    await _photo(line, shade=160, user="U_bob")  # ほかの人の分は混ぜない
+
+    reply = await _say(line, "レシート 未確認")
+    assert "3枚 あります" in reply["text"] and "・2 番 ひかりマート 12/20 500円 (要確認)" in reply["text"]
+    assert "【1 番】" in reply["text"]
+    assert reply["buttons"] == ("レシート 合っています 1", "レシート 直す 1", "レシート 未確認 2")
+    # 答えると次が出る。合計の合わないものは「合っています」を出さず、飛ばせる
+    reply = await _say(line, "レシート 合っています 1")
+    assert "あと 2枚" in reply["text"] and "【2 番】" in reply["text"]
+    assert reply["buttons"] == ("レシート 直す 2", "レシート 未確認 3")
+    reply = await _say(line, "レシート 未確認 3")
+    assert "一部が写っていない" in reply["text"]
+    assert reply["buttons"] == ("レシート 合っています 3", "レシート 直す 3", "レシート 未確認 2")
+    reply = await _say(line, "レシート 合っています 3")
+    assert "【2 番】" in reply["text"] and reply["buttons"] == ("レシート 直す 2",)
+
+
+async def test_unconfirmed_keeps_the_question_about_retaking(line, reader):  # noqa: F811
+    await _photo(line, shade=10)
+    await _photo(line, shade=60)
+    reply = await _say(line, "レシート 未確認 2")
+    assert "撮り直しですか" in reply["text"]
+    assert reply["buttons"] == ("レシート 撮り直し 2", "レシート 別の買い物 2", "レシート 未確認 1")

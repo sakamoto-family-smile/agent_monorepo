@@ -43,6 +43,7 @@ SYSTEM_PROMPT = f"""あなたは日本の店のレシートの写真を書き写
   すぐ下にその品の値引きがあれば discount に正の数で入れ、別の行にしない
 - レシート全体への値引き・クーポンは、いちばん外の discount に正の数で入れる
 - tax_added は、小計のあとに足される税 (外税) の合計。税込表示・内税なら 0
+- tax_printed は、印字されている消費税額の合計。外税でも内税でも、カッコ書きでも入れる。無ければ 0
 - payments は支払い方法ごとの金額。現金はお預りからお釣りを引いた額。ポイントで払った分も 1 行にする。
   たまったポイントは入れない
 - 会員番号・カード番号・電話番号・人の名前は、どこにも書かない
@@ -89,6 +90,7 @@ OUTPUT_SCHEMA = _object(
         },
         "discount": _INT,
         "tax_added": _INT,
+        "tax_printed": _INT,
         "total": {"type": ["integer", "null"]},
         "payments": {
             "type": "array",

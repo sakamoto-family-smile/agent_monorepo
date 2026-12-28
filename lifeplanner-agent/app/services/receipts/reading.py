@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 
 from models.db import Receipt
-from repositories.receipt import delete_receipt, same_purchases
+from repositories.receipt import delete_receipt, same_purchases, unconfirmed_receipts
 from services.receipts import store
 from services.receipts.content import save, show
 from services.receipts.learned import apply_learned
@@ -24,7 +24,7 @@ WAITING, OK, CHECK, UNREAD = "waiting", "ok", "check", "unread"
 MAX_READS = 4
 
 RETAKE, SEPARATE, CANCEL = "レシート 撮り直し", "レシート 別の買い物", "レシート 取り消し"
-RIGHT, FIX = "レシート 合っています", "レシート 直す"
+RIGHT, FIX, UNCONFIRMED = "レシート 合っています", "レシート 直す", "レシート 未確認"
 DISCARD = "レシート 読めない写真を消す"
 
 LATER = "いまは読み取れないので、写真だけ保存しました。明日以降に読み取って、結果を知らせます。"
@@ -112,6 +112,12 @@ async def _apply(session: AsyncSession, receipt: Receipt, raw: ReadReceipt, toda
     if learned.positions:
         notes.append(f"前に直した内容を使った品: {'、'.join(map(str, learned.positions))}")
     shown = show_receipt(receipt, read, found, f"{describe(receipt)}、{len(read.items)}品 を保存しました。", notes)
+    others = [
+        r for r in await unconfirmed_receipts(session, receipt.household_id, receipt.sent_by) if r.id != receipt.id
+    ]
+    if others:
+        text = f"{shown.text}\n\nほかに、確かめていないレシートが {len(others)}枚 あります (「{UNCONFIRMED}」で順に見る)。"
+        shown = Reply(text, (*shown.quick_replies, UNCONFIRMED))
     return with_retake_question(shown, receipt, old)
 
 
