@@ -156,7 +156,10 @@ curl -X POST http://127.0.0.1:8001/api/chat \
 | `ANALYST_ENABLED` | `false` | `true` で、LINE のコマンドでない文を家計の質問として答える (§0.11) |
 | `LLM_GATEWAY_URL` / `LLM_GATEWAY_KEY` | - | 質問に使う llm-gateway の URL と専用のキー |
 | `ANALYST_BACKEND` | `gemini` | 答えるモデル。`gemini` (Vertex AI) か `claude` (定額プラン) |
-| `CLAUDE_CODE_OAUTH_TOKEN` | - | `claude` のときに使う、定額プランのトークン |
+| `CLAUDE_CODE_OAUTH_TOKEN` | - | `claude` のときと、レシートの読み取りに使う、定額プランのトークン |
+| `RECEIPT_ENABLED` | `false` | `true` で、LINE に送られたレシートの写真を読み取って保存する |
+| `RECEIPT_IMAGE_KEEP_DAYS` | `730` | レシートの写真を残す日数。読み取った品目は残る |
+| `RECEIPT_STORAGE_MAX_MB` | `500` | レシートの写真の合計の上限。達したら新しい写真を受け取らない |
 | `WEB_PORT` | `0` | グラフのページを受けるポート (`0` で出さない。常駐の compose では `8081`)。**ホストに出さない** |
 | `WEB_ALLOWED_USERS` | (空) | ページを見てよい人の Tailscale のログイン名 (カンマ区切り)。**空なら誰にも見せない** |
 | `WEB_URL` | - | ページの URL。入れると LINE の返信が短くなり「グラフで見る」ボタンが付く |
@@ -388,6 +391,7 @@ LINE の値は iPhone からも入れられる ([`secret-form`](../secret-form/R
 
 - 手元から API を使うときは、上のとおり API を開き、`X-Household-ID` に `LINE_HOUSEHOLD_ID` と同じ値 (既定 `family`) を付ける。付けないと別の世帯を見る。
 - `lifeplanner.db` は起動中にホストから直接開かない。中を見るときはバックアップを開く。
+- 外部 SSD へ写すのは `backup/`・`archive/`・`receipts/`。レシートの写真は、消したものを外部 SSD からも消す。
 - 戻すとき: `make local-down` → 今の `lifeplanner.db` と、あれば `-wal` / `-shm` を退避 → バックアップを `data/local/lifeplanner.db` に置く → `make local-up`。
 
 ### CSV の取り込み
@@ -445,6 +449,27 @@ make local-up
   「わからない」と答えたものは、もう聞かない。質問への答えは 7 日間受け付け、答えたあと 30 分は言い直せる。
 - 覚えたときは、答えの末尾に「覚えたこと」を必ず出す。ME の明細や残高は書き換えない。
 
+### レシート
+
+LINE でレシートの写真を送ると、店・日時・品目・合計・支払い方法を読み取って保存する。
+
+```bash
+cd ../llm-gateway && make up    # 別名 household-receipt を足したあと
+make household-key ENV_FILE=../lifeplanner-agent/config/local.env UPDATE=1
+cd ../lifeplanner-agent    # config/local.env で RECEIPT_ENABLED=true にしてから
+make local-up
+```
+
+- 写真は、llm-gateway を通して定額プランの Claude (Anthropic) に送る。写っていれば会員番号なども送られる (DB には残さない)。
+  位置情報は送る前に消す。病院・薬局のレシートは送らない。
+- 品目の合計と支払いの合計がレシートの合計と合うかを、プログラムで確かめる。合わないもの・一部が切れているものは「要確認」にして、撮り直しを頼む。
+- 同じ店・同じ日時のレシートがもうあれば、撮り直しかを聞く。直前の 1 枚は「レシート 取り消し」で写真ごと消せる (24 時間以内)。
+- 利用枠が切れているなどで読めなかった写真は、翌日から 1 日 1 回、3 回まで読み直して知らせる。
+  それでも読めなかった写真は「レシート 読めない写真を消す」で消せる。
+- 写真の容量: 元の写真は残さず、長い辺 1568px の白黒 WebP (1 枚 数十 KB) だけを `data/local/receipts/` に置く。
+  受け取るのは 1 日 30 枚まで。合計が上限の 8 割を超えたら知らせ、上限に達するか、ディスクの空きが 5GB を切ったら受け取らない。
+  期限前の写真を勝手に消すことはしない。
+
 ### グラフのページ
 
 資産の推移・増減の要因・月ごとの収支・支出の内訳・大きい買い物を `https://lifeplanner.<tailnet>.ts.net:8443/` で見られる。
@@ -471,6 +496,12 @@ docker compose -f docker-compose.local.yml --profile public up -d --no-deps --fo
 
 ```bash
 LLM_GATEWAY_URL=http://127.0.0.1:4000 LLM_GATEWAY_KEY=<キー> uv run python scripts/eval_analyst.py [--only 1,5] [--verbose]
+```
+
+レシートの読み取りは、その場で描く架空のレシート 20 枚で確かめる (macOS で流す)。
+
+```bash
+LLM_GATEWAY_URL=http://127.0.0.1:4000 LLM_GATEWAY_KEY=<キー> CLAUDE_CODE_OAUTH_TOKEN=<トークン> uv run python scripts/eval_receipts.py
 ```
 
 ---

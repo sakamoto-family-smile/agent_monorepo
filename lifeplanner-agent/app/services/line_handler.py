@@ -1,7 +1,7 @@
 """LINE Webhook イベントをパースしてコマンドにディスパッチする。
 
 本モジュールは LINE SDK に直接依存しない:
-  - 入力: `LineTextEvent` / `LineFileEvent` (services/line_client.py 定義の内製 DTO)
+  - 入力: `LineTextEvent` / `LineFileEvent` / `LineImageEvent` (services/line_client.py 定義の内製 DTO)
   - 出力: `LineBotClient.reply_text()` を呼び出し、必要なら DB を更新
   - LLM は既存の `run_chat` を再利用
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+import config
 from agents.orchestrator import run_chat
 from models.db import LineUserLink
 from repositories.scenario import get_scenario_for_household, list_scenarios
@@ -25,6 +26,7 @@ from services.line_client import (
     LineBotClient,
     LineEvent,
     LineFileEvent,
+    LineImageEvent,
     LineTextEvent,
 )
 from services.line_flex import (
@@ -41,6 +43,8 @@ from services.line_period import (
 )
 from services.llm_client import LLMClient
 from services.networth import compute_networth
+from services.receipts.answers import answer_text, parse_answer
+from services.receipts.intake import receive_photo
 from services.summary import compute_summary
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,6 +81,12 @@ QUESTION_EXAMPLES = (
     "・先月の食費は?\n"
     "・先月と比べて増えたのは何?\n"
     "・今年の 5 万円以上の買い物を見せて"
+)
+
+RECEIPT_HELP = (
+    "■ レシート\n"
+    "レシートの写真を送ると、品目を読み取って保存します (1 枚ずつ、全体が写るように)\n"
+    "レシート 取り消し — 直前に送った 1 枚を消す"
 )
 
 UNKNOWN_COMMAND_HINT = (
@@ -136,6 +146,8 @@ async def handle_event(event: LineEvent, deps: HandlerDeps) -> None:
         await _handle_text(event, deps)
     elif isinstance(event, LineFileEvent):
         await _handle_file(event, deps)
+    elif isinstance(event, LineImageEvent):
+        await _handle_image(event, deps)
     else:
         logger.warning("Unhandled event type: %s", type(event).__name__)
 
@@ -157,6 +169,14 @@ async def _handle_text(event: LineTextEvent, deps: HandlerDeps) -> None:
         await _confirm_import(event, link, deps)
         return
 
+    answer = parse_answer(raw) if config.settings.receipt_enabled else None
+    if answer is not None:
+        reply = await answer_text(deps.session, link.household_id, event.line_user_id, answer)
+        await deps.line_client.reply_text(
+            reply_token=event.reply_token, text=reply.text, quick_replies=reply.quick_replies
+        )
+        return
+
     # コマンドではない自然文
     analyst_llm = get_analyst_llm()
     if is_new or analyst_llm is None:
@@ -174,6 +194,15 @@ async def _handle_text(event: LineTextEvent, deps: HandlerDeps) -> None:
     )
 
 
+def _help_text() -> str:
+    sections = [HELP_TEXT]
+    if config.settings.receipt_enabled:
+        sections.append(RECEIPT_HELP)
+    if get_analyst_llm() is not None:
+        sections.append(QUESTION_EXAMPLES)
+    return "\n\n".join(sections)
+
+
 async def _dispatch_command(
     raw: str,
     link: LineUserLink,
@@ -184,8 +213,7 @@ async def _dispatch_command(
     cmd, args = parts[0], parts[1:]
 
     if cmd == "/help":
-        text = HELP_TEXT if get_analyst_llm() is None else f"{HELP_TEXT}\n\n{QUESTION_EXAMPLES}"
-        await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
+        await deps.line_client.reply_text(reply_token=event.reply_token, text=_help_text())
         return
 
     if cmd == "/whoami":
@@ -511,6 +539,16 @@ async def _handle_file(event: LineFileEvent, deps: HandlerDeps) -> None:
     except ValueError as e:
         text = f"CSV の解析に失敗しました: {e}"
     await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
+
+
+async def _handle_image(event: LineImageEvent, deps: HandlerDeps) -> None:
+    """レシートの写真。使わない設定なら、これまでどおり返事をしない。"""
+    if not config.settings.receipt_enabled:
+        return
+    link, _ = await ensure_shared_link(deps.session, event.line_user_id)
+    await receive_photo(
+        event, household_id=link.household_id, session=deps.session, line_client=deps.line_client
+    )
 
 
 async def _confirm_import(event: LineTextEvent, link: LineUserLink, deps: HandlerDeps) -> None:

@@ -39,9 +39,9 @@ logger = logging.getLogger(__name__)
 
 MODEL = "claude-sonnet-5-5"
 _SERVER = "household"
-_WORK_DIR = "/tmp"  # nosec B108  コンテナで書けるのは /data と /tmp だけ。秘密は置かない
+WORK_DIR = "/tmp"  # nosec B108  コンテナで書けるのは /data と /tmp だけ。秘密は置かない
 # CLI 1 つで数百 MB 使うので、同時に動かす数を絞る (待つ時間も制限時間に入る)
-_SLOTS = asyncio.Semaphore(2)
+CLI_SLOTS = asyncio.Semaphore(2)
 
 
 @dataclass(frozen=True)
@@ -116,7 +116,7 @@ async def converse(
     tools = _Tools(ctx, run)
     options = _options(llm, tools, system)
     try:
-        async with asyncio.timeout(run.remaining()), _SLOTS, ClaudeSDKClient(options) as client:
+        async with asyncio.timeout(run.remaining()), CLI_SLOTS, ClaudeSDKClient(options) as client:
             return await _talk(client, run, tools, llm, _prompt(ctx.message, history))
     except GiveUp:
         raise
@@ -160,7 +160,7 @@ async def _receive(
             if run.llm_calls > MAX_LLM_CALLS:
                 raise GiveUp("too many LLM calls")
         if isinstance(message, ResultMessage):
-            _report(llm, message, started)
+            report_usage(llm, message, started)
             if message.is_error or message.subtype != "success":
                 raise GiveUp(f"claude {message.subtype} status={message.api_error_status}")
             if message.stop_reason == "max_tokens":
@@ -169,7 +169,7 @@ async def _receive(
     raise GiveUp("no result")
 
 
-def _report(llm: ClaudePlan, result: ResultMessage, started: float) -> None:
+def report_usage(llm: ClaudePlan, result: ResultMessage, started: float) -> None:
     if llm.on_call is None:
         return
     try:
@@ -210,17 +210,21 @@ def _options(llm: ClaudePlan, tools: _Tools, system: str) -> ClaudeAgentOptions:
         strict_mcp_config=True,
         setting_sources=[],
         # 無いと CLI が 1 本目を 400 で失敗して送り直す
-        settings=json.dumps({"modelOverrides": {MODEL: llm.alias}}),
-        env=_env(llm),
-        cwd=_WORK_DIR,
+        settings=model_settings(llm),
+        env=cli_env(llm),
+        cwd=WORK_DIR,
         # 質問と明細をディスクに残さない
         extra_args={"no-session-persistence": None},
     )
 
 
-def _env(llm: ClaudePlan) -> dict[str, str]:
+def model_settings(llm: ClaudePlan) -> str:
+    return json.dumps({"modelOverrides": {MODEL: llm.alias}})
+
+
+def cli_env(llm: ClaudePlan) -> dict[str, str]:
     return {
-        "HOME": _WORK_DIR,
+        "HOME": WORK_DIR,
         # 値があると、定額プランのトークンの代わりに送られる
         "ANTHROPIC_API_KEY": "",
         "CLAUDE_CODE_OAUTH_TOKEN": llm.oauth_token,

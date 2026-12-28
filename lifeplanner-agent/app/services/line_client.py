@@ -49,7 +49,16 @@ class LineFileEvent:
     webhook_event_id: str = ""
 
 
-LineEvent = LineTextEvent | LineFileEvent
+@dataclass(frozen=True)
+class LineImageEvent:
+    event_type: str  # "image"
+    line_user_id: str
+    reply_token: str
+    message_id: str
+    webhook_event_id: str = ""
+
+
+LineEvent = LineTextEvent | LineFileEvent | LineImageEvent
 
 
 @dataclass(frozen=True)
@@ -151,6 +160,7 @@ class LineBotSdkClient:
         from linebot.v3.exceptions import InvalidSignatureError as _SdkInvalidSignature
         from linebot.v3.webhooks import (
             FileMessageContent,
+            ImageMessageContent,
             MessageEvent,
             TextMessageContent,
             UserSource,
@@ -194,7 +204,17 @@ class LineBotSdkClient:
                         webhook_event_id=ev.webhook_event_id or "",
                     )
                 )
-            # 画像・スタンプ等は現状無視
+            elif isinstance(msg, ImageMessageContent) and msg.content_provider.type == "line":
+                result.append(
+                    LineImageEvent(
+                        event_type="image",
+                        line_user_id=user_id,
+                        reply_token=reply_token,
+                        message_id=msg.id,
+                        webhook_event_id=ev.webhook_event_id or "",
+                    )
+                )
+            # スタンプ等は無視
         return result
 
     async def reply_text(

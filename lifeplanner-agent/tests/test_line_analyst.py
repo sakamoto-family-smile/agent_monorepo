@@ -8,7 +8,7 @@ import config
 import pytest
 from models.db import ConversationMessage
 from repositories.conversation import add_exchange, purge_conversations, recent_messages
-from services import database, line_analyst
+from services import database, line_analyst, line_reply
 from services.analyst import gateway
 from services.line_client import LineTextEvent, _text_message, set_line_bot_client
 from sqlalchemy import select
@@ -84,7 +84,7 @@ async def test_push_is_used_when_reply_is_impossible(client, line, monkeypatch, 
     gateway.set_analyst_llm(ScriptedLLM(AGGREGATE, says("5,000円です")))
     await _send(client, line, "こんにちは")
     if cause == "slow":
-        monkeypatch.setattr(line_analyst, "_REPLY_TOKEN_SEC", 0)
+        monkeypatch.setattr(line_reply, "_REPLY_TOKEN_SEC", 0)
     else:
 
         async def broken(**_):

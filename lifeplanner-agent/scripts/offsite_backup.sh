@@ -5,9 +5,10 @@
 #   LIFEPLANNER_OFFSITE_DIR=... scripts/offsite_backup.sh install|uninstall|status           # launchd (毎日 4:50)
 #
 # コピーするのは data/local/backup/ (backend が 3 時に作る lifeplanner.db の .backup) と
-# data/local/archive/ (取り込んだ CSV の原本。DB を作り直すときに使う) だけ。
+# data/local/archive/ (取り込んだ CSV の原本。DB を作り直すときに使う) と data/local/receipts/ (レシートの写真) だけ。
 # 書き込み中の data/local/lifeplanner.db は開かない・コピーしない。
-# --delete は付けない (外部 SSD 側には古い世代も残る)。家計の明細なので、外部 SSD は暗号化しておくこと。
+# --delete は付けない (外部 SSD 側には古い世代も残る)。レシートの写真だけは、backend が期限や取り消しで消したもの
+# (receipts/deleted.txt にある名前) を外部 SSD からも消す。家計の明細なので、外部 SSD は暗号化しておくこと。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,6 +19,18 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$DATA_DIR/logs/offsite-backup.log"
 DOMAIN="gui/$(id -u)"
 DRY_RUN="${DRY_RUN:-}"
+
+remove_deleted_receipts() {
+  local list="$DATA_DIR/receipts/deleted.txt" name
+  [ -f "$list" ] || return 0
+  while IFS= read -r name; do
+    # backend が付ける名前 (日時_ハッシュ.webp) のほかは消さない
+    [[ "$name" =~ ^[0-9]{8}T[0-9]{12}_[0-9a-f]{12}\.webp$ ]] || continue
+    [ -e "$LIFEPLANNER_OFFSITE_DIR/receipts/$name" ] || continue
+    echo "delete receipts/$name"
+    [ -n "$DRY_RUN" ] || rm -f "$LIFEPLANNER_OFFSITE_DIR/receipts/$name"
+  done < "$list"
+}
 
 copy() {
   : "${LIFEPLANNER_OFFSITE_DIR:?LIFEPLANNER_OFFSITE_DIR (外部 SSD のコピー先) を指定してください}"
@@ -34,7 +47,11 @@ copy() {
   if [ -d "$DATA_DIR/archive" ]; then
     rsync "${flags[@]}" "$DATA_DIR/archive/" "$LIFEPLANNER_OFFSITE_DIR/archive/"
   fi
-  echo "$(date '+%F %T') copied backup/ and archive/ to $LIFEPLANNER_OFFSITE_DIR${DRY_RUN:+ (dry-run)}"
+  if [ -d "$DATA_DIR/receipts" ]; then
+    rsync "${flags[@]}" '--exclude=deleted.txt' "$DATA_DIR/receipts/" "$LIFEPLANNER_OFFSITE_DIR/receipts/"
+    remove_deleted_receipts
+  fi
+  echo "$(date '+%F %T') copied backup/, archive/ and receipts/ to $LIFEPLANNER_OFFSITE_DIR${DRY_RUN:+ (dry-run)}"
 }
 
 case "${1:-copy}" in

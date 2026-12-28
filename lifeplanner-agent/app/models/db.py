@@ -365,6 +365,61 @@ class HouseholdQuestion(Base):
     answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class Receipt(Base):
+    """LINE で送られたレシート 1 枚 (services/receipts/)。写真は <DATA_DIR>/receipts/ にあり、期限で消す。"""
+
+    __tablename__ = "receipts"
+    __table_args__ = (
+        UniqueConstraint("household_id", "image_sha256", name="uq_receipts_image"),
+        Index("ix_receipts_household_day", "household_id", "purchased_on"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    household_id: Mapped[str] = mapped_column(
+        ForeignKey("households.id", ondelete="CASCADE"), nullable=False
+    )
+    image_name: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 期限で消したら空
+    image_sha256: Mapped[str] = mapped_column(String(64), nullable=False)  # 受け取った写真のもの
+    # waiting (読み取り待ち) / ok / check (要確認。内訳に使わない) / unread (読めなかった)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    store: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    purchased_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    purchased_time: Mapped[str] = mapped_column(String(5), nullable=False, default="")  # HH:MM
+    total: Mapped[Decimal | None] = mapped_column(Numeric(14, 0), nullable=True)
+    tax: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False, default=0)  # 外税のときだけ
+    discount: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False, default=0)  # 全体への値引き
+    payments: Mapped[list] = mapped_column(JSON, nullable=False, default=list)  # [{method, amount}]
+    # 同じ買い物に見えるレシート。撮り直しかを聞いて、答えを待つ間だけ入れる
+    duplicate_of: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    read_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_read_on: Mapped[date] = mapped_column(Date, nullable=False)
+    sent_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ReceiptItem(Base):
+    """レシートの品目 1 行。"""
+
+    __tablename__ = "receipt_items"
+    __table_args__ = (
+        UniqueConstraint("receipt_id", "position", name="uq_receipt_items_position"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    receipt_id: Mapped[int] = mapped_column(
+        ForeignKey("receipts.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False)  # 値引き前
+    discount: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False)
+    tax_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    subcategory: Mapped[str] = mapped_column(String(32), nullable=False)
+    detail: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class SimulationResultRow(Base):
     """シミュレーション実行結果(年次)。"""
 

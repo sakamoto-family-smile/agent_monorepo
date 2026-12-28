@@ -5,7 +5,7 @@ LiteLLM Proxy と Langfuse をローカルの docker compose で動かす (GCP �
 
 | 部品 | 中身 | 公開先 |
 |---|---|---|
-| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` / `stock-eval-light` (評価の補助の軽いモデル) / `stock-screen` / `roster-ocr` / `fujisawa-embedding` / `fujisawa-answer` / `household-analyst` (Vertex AI) / `household-analyst-claude` | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
+| `litellm` | LiteLLM Proxy v1.108.3 (ダイジェスト固定)。別名 `stock-analysis` / `stock-analysis-next` / `stock-eval-light` (評価の補助の軽いモデル) / `stock-screen` / `roster-ocr` / `fujisawa-embedding` / `fujisawa-answer` / `household-analyst` (Vertex AI) / `household-analyst-claude` / `household-receipt` | `127.0.0.1:4000` と、エージェント用のネットワーク `llm-gateway-agents` (`http://litellm:4000`) |
 | `litellm-db` | gateway 用の Postgres (バーチャルキー・予算・利用額) | compose 内のみ |
 | `llm-eval` | 評価サービス ([PROPOSAL-0018](../docs/PROPOSALS/0018-stock-report-eval-drift.md))。`eval/` | compose 内と `llm-gateway-agents` (外には出さない) |
 | Langfuse | 公式 compose (`langfuse/upstream-docker-compose.yml`, v4.76.0) + `langfuse/override.yml` | 画面 `127.0.0.1:3000` |
@@ -52,8 +52,8 @@ couple-roster-bot の写真の読み取り ([PROPOSAL-0021](../docs/PROPOSALS/00
 make roster-key ENV_FILE=../couple-roster-bot/config/local.env
 ```
 
-lifeplanner-agent の家計の質問 ([PROPOSAL-0022](../docs/PROPOSALS/0022-household-finance-analyst.md)) は、別名 `household-analyst` (Gemini) と `household-analyst-claude` (定額プランの Claude) だけを呼ぶキーを使う。
-`LLM_GATEWAY_KEY` に書き込まれる (30 日 5 USD、20 回/分)。質問と家計の明細は Langfuse に残さない (次の節)。
+lifeplanner-agent の家計の質問とレシートの読み取り ([PROPOSAL-0022](../docs/PROPOSALS/0022-household-finance-analyst.md)) は、別名 `household-analyst` (Gemini)・`household-analyst-claude`・`household-receipt` (定額プランの Claude) だけを呼ぶキーを使う。
+`LLM_GATEWAY_KEY` に書き込まれる (30 日 5 USD、20 回/分)。質問・家計の明細・レシートの写真は Langfuse に残さない (次の節)。
 
 ```bash
 make household-key ENV_FILE=../lifeplanner-agent/config/local.env
@@ -62,7 +62,7 @@ make household-key ENV_FILE=../lifeplanner-agent/config/local.env UPDATE=1    # 
 
 ## 本文を Langfuse に残さない
 
-個人の情報を送る呼び出し (`roster-ocr` / `household-analyst` / `household-analyst-claude`) は、次の 2 つを **両方** そろえて本文を残さないようにする。
+個人の情報を送る呼び出し (`roster-ocr` / `household-analyst` / `household-analyst-claude` / `household-receipt`) は、次の 2 つを **両方** そろえて本文を残さないようにする。
 
 1. 呼び出しのたびに `x-litellm-enable-message-redaction: true` を送る (1 本目の span の入出力を伏せる)
 2. litellm の環境変数 `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=NO_CONTENT` (`docker-compose.yml` に設定済み)。
