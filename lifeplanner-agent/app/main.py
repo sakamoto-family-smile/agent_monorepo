@@ -19,6 +19,7 @@ from services.database import close_db, init_db, init_engine
 from services.host_guard import HostGuardMiddleware
 from services.inbox import inbox_dir
 from services.migrate import upgrade_sqlite
+from services.receipts.reader import is_misconfigured as is_receipt_misconfigured
 from services.scheduler import Scheduler
 
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
@@ -49,10 +50,23 @@ def _warn_if_analyst_misconfigured() -> None:
         )
 
 
+def _warn_if_receipt_misconfigured() -> None:
+    if is_receipt_misconfigured():
+        logger.warning(
+            "RECEIPT_ENABLED but the settings are incomplete (LLM_GATEWAY_URL, LLM_GATEWAY_KEY, "
+            "CLAUDE_CODE_OAUTH_TOKEN); receipts are not accepted"
+        )
+
+
 @asynccontextmanager
 async def _scheduler() -> AsyncIterator[None]:
-    """BACKUP_ENABLED・INBOX_ENABLED・ANALYST_ENABLED のどれかのときだけ、定期処理を裏で動かす。"""
-    if not (settings.backup_enabled or settings.inbox_enabled or settings.analyst_enabled):
+    """BACKUP_ENABLED・INBOX_ENABLED・ANALYST_ENABLED・RECEIPT_ENABLED のどれかのときだけ、定期処理を裏で動かす。"""
+    if not (
+        settings.backup_enabled
+        or settings.inbox_enabled
+        or settings.analyst_enabled
+        or settings.receipt_enabled
+    ):
         yield
         return
     stop = asyncio.Event()
@@ -82,6 +96,7 @@ async def lifespan(app: FastAPI):
     _ensure_data_dirs()
     _warn_if_nobody_allowed()
     _warn_if_analyst_misconfigured()
+    _warn_if_receipt_misconfigured()
     # ローカル開発では SQLAlchemy metadata から直接テーブルを作成する。
     # それ以外は Alembic を使う (SQLite の常駐では起動時に、Postgres ではデプロイの手順で)。
     if not _IS_LOCAL:

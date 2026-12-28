@@ -64,6 +64,10 @@ model_list:
   - model_name: household-analyst-claude
     litellm_params:
       model: anthropic/claude-sonnet-5-5
+  # LINE に送られたレシートの写真を読む (RECEIPT_ENABLED)。質問と分けて、利用量を別に見られるようにする
+  - model_name: household-receipt
+    litellm_params:
+      model: anthropic/claude-sonnet-5-5
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

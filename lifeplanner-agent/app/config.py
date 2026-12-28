@@ -131,6 +131,14 @@ class Settings:
     analyst_backend: str = os.getenv("ANALYST_BACKEND", "").strip().lower() or "gemini"
     claude_code_oauth_token: str = os.getenv("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
 
+    # ── レシートを貯める (PROPOSAL-0022 4.4.7、services/receipts/) ──
+    # true なら、LINE で送られた写真を定額プランの Claude に読ませて保存する (LLM_GATEWAY_* と CLAUDE_CODE_OAUTH_TOKEN が要る)
+    receipt_enabled: bool = os.getenv("RECEIPT_ENABLED", "false").lower() == "true"
+    # 写真を残す日数。過ぎたら写真だけを消し、読み取った品目は残す
+    receipt_image_keep_days: int = _int_env("RECEIPT_IMAGE_KEEP_DAYS", 730, 1, 3650)
+    # 写真の合計の上限。達したら新しい写真を受け取らない
+    receipt_storage_max_mb: int = _int_env("RECEIPT_STORAGE_MAX_MB", 500, 1, 10_000)
+
     # ── グラフのページ (PROPOSAL-0022 4.4.6、private_web/ と household_page/) ──
     # ページだけを受けるポート。0 なら出さない。認証は Tailscale が付けるヘッダなので、ホストには出さないこと
     web_port: int = _int_env("WEB_PORT", 0, 0, 65535)

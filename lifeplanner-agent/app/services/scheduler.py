@@ -1,8 +1,11 @@
-"""定期処理 (API のプロセスの中で 1 分おきに見る)。BACKUP_ENABLED・INBOX_ENABLED・ANALYST_ENABLED のどれかのとき動かす。
+"""定期処理 (API のプロセスの中で 1 分おきに見る)。BACKUP_ENABLED・INBOX_ENABLED・ANALYST_ENABLED・
+RECEIPT_ENABLED のどれかのとき動かす。
 
 - INBOX_ENABLED なら inbox/ に置かれた CSV を取り込む (services/inbox.py)
 - 取り込みがしばらく無ければ、LINE で 1 回だけ知らせる (services/stale_notice.py)
-- 1 日 1 回、古い処理済みイベントと、30 日を過ぎた会話を消す (バックアップの成否によらない)
+- 1 日 1 回、古い処理済みイベントと、30 日を過ぎた会話と、期限の過ぎたレシートの写真を消す
+  (バックアップの成否によらない)
+- RECEIPT_ENABLED なら、読み取れなかったレシートを、昼間に 1 分に 1 枚まで読み直す (services/receipts/maintenance.py)
 - BACKUP_ENABLED なら、毎日 BACKUP_HOUR (既定 3 時) 以降に、その日のバックアップがまだなければ作る。
   Mac mini が止まっていて過ぎた分は、起動後すぐに作る
 - HEALTHCHECK_PING_URL があれば 5 分おきに ping する (止まったら Healthchecks.io から知らせが来る)。
@@ -23,6 +26,7 @@ from repositories.conversation import purge_conversations
 from repositories.processed_event import purge_processed_events
 from services import backup, database, stale_notice
 from services.inbox import InboxWatcher
+from services.receipts import maintenance as receipts
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +35,7 @@ PING_INTERVAL = timedelta(minutes=5)
 PING_TIMEOUT = 10.0
 # 夜中に通知を鳴らさない
 STALE_CHECK_HOUR = 9
+RECEIPT_RETRY_HOUR = 9
 # LINE の再送はこれよりずっと早く終わる
 PROCESSED_EVENT_RETENTION = timedelta(days=7)
 CONVERSATION_RETENTION = timedelta(days=30)
@@ -72,6 +77,7 @@ class Scheduler:
                     session, now.astimezone(UTC) - PROCESSED_EVENT_RETENTION
                 )
                 await purge_conversations(session, now.astimezone(UTC) - CONVERSATION_RETENTION)
+                await receipts.purge_images(session, now)
         except Exception:  # 知らせて、次の tick でやり直す
             logger.exception("daily purge failed")
             return False
@@ -110,12 +116,21 @@ class Scheduler:
         except Exception:
             logger.exception("stale notice failed")
 
+    async def _retry_receipt(self, now: datetime) -> None:
+        if not config.settings.receipt_enabled or now.hour < RECEIPT_RETRY_HOUR:
+            return
+        try:
+            await receipts.retry_one(now.date())
+        except Exception:
+            logger.exception("receipt retry failed")
+
     async def tick(self) -> None:
         now = self.clock()
         # 古い会話を消してから写す
         maintained = [await self._purge_if_due(now), await self._backup_if_due(now)]
         ok = await self._check_inbox() and all(maintained)
         await self._notice_if_stale(now)
+        await self._retry_receipt(now)
         # 失敗したとき・失敗から戻ったときは、5 分を待たずに知らせる
         changed = ok != self.last_ok
         self.last_ok = ok

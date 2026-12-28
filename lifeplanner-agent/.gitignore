@@ -7,6 +7,7 @@ data/mf_csv/*
 data/local/
 data/inbox/
 data/archive/
+data/receipts/
 data/*.db
 data/*.sqlite*
 tmp/

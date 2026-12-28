@@ -42,11 +42,11 @@ roster-key:
 	@python3 scripts/issue_key.py couple-roster-bot --models roster-ocr \
 		--budget 5 --rpm 5 $(if $(ENV_FILE),--env-file $(ENV_FILE))
 
-# lifeplanner-agent の家計の質問用のキー (PROPOSAL-0022)。household-analyst と household-analyst-claude だけ、30 日 5 USD、20 回/分。例:
+# lifeplanner-agent の家計の質問とレシート用のキー (PROPOSAL-0022)。household-analyst・household-analyst-claude・household-receipt だけ、30 日 5 USD、20 回/分。例:
 #   make household-key ENV_FILE=../lifeplanner-agent/config/local.env
 # UPDATE=1 を付けると、発行済みのキーの許可する別名だけを替える
 household-key:
-	@python3 scripts/issue_key.py lifeplanner-agent --models household-analyst,household-analyst-claude \
+	@python3 scripts/issue_key.py lifeplanner-agent --models household-analyst,household-analyst-claude,household-receipt \
 		--budget 5 --rpm 20 $(if $(ENV_FILE),--env-file $(ENV_FILE)) $(if $(UPDATE),--update)
 
 # fujisawa-info-bot 用のキー (Vertex AI の別名 fujisawa-* だけ)。30 日 20 USD、120 回/分。例:
