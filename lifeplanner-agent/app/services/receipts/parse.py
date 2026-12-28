@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -19,6 +19,7 @@ MAX_YEN = 10_000_000
 NO_NAME = "(品名なし)"
 MAX_AGE = timedelta(days=400)
 TAX_RATES = (0, 8, 10)
+CUT_OFF = "レシートの一部が写っていないようです"
 
 # 会員番号・カード番号・電話番号など。03(1234)5678 のような区切りや、見えない文字が挟まっていても消す。
 # 伏せ字 (****1234) の残りも消す。XXXL のような品名は残す
@@ -121,6 +122,13 @@ def _item(position: int, row: Mapping[str, Any]) -> ReadItem:
     )
 
 
+def _with_printed_tax(read: ReadReceipt, printed: int) -> ReadReceipt:
+    """税抜の品目の下に、税をカッコ書きにする店がある。印字の税を足すとちょうど合計になるなら、外税とみなす。"""
+    if read.tax or read.items_total + printed != read.total:
+        return read
+    return replace(read, tax=printed)
+
+
 def parse_output(data: Any) -> ReadReceipt | None:
     """レシートでなければ None。"""
     if not isinstance(data, Mapping) or not isinstance(data.get("is_receipt"), bool):
@@ -128,7 +136,7 @@ def parse_output(data: Any) -> ReadReceipt | None:
     if not data["is_receipt"]:
         return None
     store = clean(data.get("store"))
-    return ReadReceipt(
+    read = ReadReceipt(
         store=store,
         read_store=store,
         purchased_on=_date(data.get("date")),
@@ -143,13 +151,14 @@ def parse_output(data: Any) -> ReadReceipt | None:
         items=tuple(_item(n, row) for n, row in enumerate(_list(data, "items", MAX_ITEMS), start=1)),
         is_cut_off=data.get("is_cut_off") is not False,
     )
+    return _with_printed_tax(read, abs(_yen(data.get("tax_printed")) or 0))
 
 
 def problems(read: ReadReceipt, today: date) -> tuple[str, ...]:
     """内訳に使ってよいかを、プログラムで確かめる。空なら使える。"""
     found = []
     if read.is_cut_off:
-        found.append("レシートの一部が写っていないようです")
+        found.append(CUT_OFF)
     if not read.store:
         found.append("店の名前が読めません")
     if read.purchased_on is None:

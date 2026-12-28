@@ -28,6 +28,7 @@ class Sample:
     when: str  # YYYY-MM-DD HH:MM
     items: tuple[Item, ...]
     tax_included: bool = True
+    tax_note: bool = False  # 税をカッコ書きで印字する (外税・内税のどちらでも)
     payments: tuple[tuple[str, int], ...] = ()  # 空なら全額クレジット
     extra: tuple[str, ...] = ()  # 末尾に印字する文
     cut: bool = False  # 下を切り、合計を写さない
@@ -54,6 +55,21 @@ class Sample:
         return self.payments or (("クレジット", self.total),)
 
 
+def _tax_notes(s: Sample) -> list[tuple[str, str]]:
+    """「(税込 8% 対象額 / 8% 消費税等)」だけを印字し、外税かどうかを書かない店の形。"""
+    rows = []
+    for rate, is_reduced in ((8, True), (10, False)):
+        base = sum(i.amount - i.discount for i in s.items if i.reduced == is_reduced)
+        if not base:
+            continue
+        tax = base * rate // (100 + rate) if s.tax_included else base * rate // 100
+        rows += [
+            (f"( 税込 {rate}.0% 対象額", f"¥{base if s.tax_included else base + tax:,})"),
+            (f"(      {rate}.0% 消費税等", f"¥{tax:,})"),
+        ]
+    return rows
+
+
 def _rows(s: Sample) -> list[tuple[str, str]]:
     day, clock = s.when.split()
     rows = [(s.store, ""), (f"{day.replace('-', '/')} {clock}", "レジ 003"), ("領 収 書", ""), ("", "")]
@@ -64,7 +80,9 @@ def _rows(s: Sample) -> list[tuple[str, str]]:
         if i.discount:
             rows.append(("   割引", f"-{i.discount:,}"))
     rows += [("", ""), ("小計", f"¥{s.subtotal:,}")]
-    if s.tax:
+    if s.tax_note:
+        rows += _tax_notes(s)
+    elif s.tax:
         rows.append(("外税", f"¥{s.tax:,}"))
     rows.append(("合計", f"¥{s.total:,}"))
     rows += [(name, f"¥{amount:,}") for name, amount in s.paid]

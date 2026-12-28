@@ -29,6 +29,7 @@ def output(**change: Any) -> dict[str, Any]:
         ],
         "discount": 0,
         "tax_added": 0,
+        "tax_printed": 0,
         "total": 400,
         "payments": [{"method": "クレジットカード", "amount": 400}],
         **change,

@@ -67,6 +67,22 @@ async def confirmed_receipts(session: AsyncSession) -> list[Receipt]:
     )
 
 
+async def unconfirmed_receipts(session: AsyncSession, household_id: str, line_user_id: str) -> list[Receipt]:
+    """読み取れたが、送った人がまだ「合っています」と答えていないもの。古い順。"""
+    return list(
+        await session.scalars(
+            select(Receipt)
+            .where(
+                Receipt.household_id == household_id,
+                Receipt.sent_by == line_user_id,
+                Receipt.status.in_(("ok", "check")),
+                Receipt.confirmed_at.is_(None),
+            )
+            .order_by(Receipt.id)
+        )
+    )
+
+
 async def being_fixed(
     session: AsyncSession, household_id: str, line_user_id: str, *, since: datetime
 ) -> Receipt | None:

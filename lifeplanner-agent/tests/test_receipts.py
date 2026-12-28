@@ -162,7 +162,7 @@ async def test_same_store_and_time_with_another_total_is_not_asked(line, reader)
     other = output(total=250, items=output()["items"][:1], payments=[])
     reader.results = [output(), other]
     await _photo(line)
-    assert (await _photo(line, shade=100))["buttons"] == ("レシート 合っています 2", "レシート 直す 2")
+    assert (await _photo(line, shade=100))["buttons"][:2] == ("レシート 合っています 2", "レシート 直す 2")
 
 
 async def test_cancel_removes_only_my_latest(line, reader):

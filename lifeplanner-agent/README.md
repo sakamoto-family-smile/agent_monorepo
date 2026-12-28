@@ -468,6 +468,8 @@ make local-up
 - 直した店名・品名・分類は、同じ店のレシートで同じ文字を読んだときに次から使う (金額は使わない)。使った品の番号は返信に書く。
 - 「レシート 合っています」と答えたものを正解にして、読み取りの精度を `make receipt-accuracy` で数える (件数だけを出す)。
   モデルや指示文を替えたら、`make receipt-accuracy AGAIN=10` で新しい 10 枚を読み直して比べる (定額プランの枠を使う)。
+- 「レシート 未確認」で、まだ「合っています」と答えていないものの一覧と、いちばん古いものの中身を返す。答えるたびに次の 1 枚を出す。
+- 税をカッコ書きにしていて外税かがわかりにくいレシートは、印字の税を足すとちょうど合計になるときだけ外税として扱う。
 - 同じ店・同じ日時のレシートがもうあれば、撮り直しかを聞く。直前の 1 枚は「レシート 取り消し」で写真ごと消せる (24 時間以内)。
 - 利用枠が切れているなどで読めなかった写真は、翌日から 1 日 1 回、3 回まで読み直して知らせる。
   それでも読めなかった写真は「レシート 読めない写真を消す」で消せる。
@@ -503,7 +505,7 @@ docker compose -f docker-compose.local.yml --profile public up -d --no-deps --fo
 LLM_GATEWAY_URL=http://127.0.0.1:4000 LLM_GATEWAY_KEY=<キー> uv run python scripts/eval_analyst.py [--only 1,5] [--verbose]
 ```
 
-レシートの読み取りは、その場で描く架空のレシート 20 枚で確かめる (macOS で流す)。
+レシートの読み取りは、その場で描く架空のレシート 22 枚で確かめる (macOS で流す)。
 
 ```bash
 LLM_GATEWAY_URL=http://127.0.0.1:4000 LLM_GATEWAY_KEY=<キー> CLAUDE_CODE_OAUTH_TOKEN=<トークン> uv run python scripts/eval_receipts.py
