@@ -97,7 +97,7 @@ def _files() -> list[str]:
 
 async def test_receipt_is_saved(line, reader):
     reply = await _photo(line)
-    assert reply["text"] == "みどりスーパー 12/20 400円、2品 を保存しました。"
+    assert reply["text"].splitlines()[0] == "みどりスーパー 12/20 400円、2品 を保存しました。"
     (row,) = await _rows()
     assert (row.status, row.total, row.purchased_on, row.read_count) == ("ok", 400, date(2026, 12, 20), 1)
     assert row.payments == [{"method": "クレジットカード", "amount": 400}]
@@ -162,7 +162,7 @@ async def test_same_store_and_time_with_another_total_is_not_asked(line, reader)
     other = output(total=250, items=output()["items"][:1], payments=[])
     reader.results = [output(), other]
     await _photo(line)
-    assert (await _photo(line, shade=100))["buttons"] == ()
+    assert (await _photo(line, shade=100))["buttons"] == ("レシート 合っています 2", "レシート 直す 2")
 
 
 async def test_cancel_removes_only_my_latest(line, reader):

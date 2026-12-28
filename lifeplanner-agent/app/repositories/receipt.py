@@ -43,6 +43,46 @@ async def items_of(session: AsyncSession, receipt_id: int) -> list[ReceiptItem]:
     )
 
 
+async def replace_items(session: AsyncSession, receipt_id: int, items: list[ReceiptItem]) -> None:
+    await session.execute(delete(ReceiptItem).where(ReceiptItem.receipt_id == receipt_id))
+    session.add_all(items)
+
+
+async def fixed_receipts(
+    session: AsyncSession, household_id: str, *, before_id: int | None = None, limit: int = 200
+) -> list[Receipt]:
+    """人が直したもの。新しい順。"""
+    query = select(Receipt).where(Receipt.household_id == household_id, Receipt.original.is_not(None))
+    if before_id is not None:
+        query = query.where(Receipt.id < before_id)
+    return list(await session.scalars(query.order_by(Receipt.id.desc()).limit(limit)))
+
+
+async def confirmed_receipts(session: AsyncSession) -> list[Receipt]:
+    """人が正しいと言ったもの。新しい順。"""
+    return list(
+        await session.scalars(
+            select(Receipt).where(Receipt.confirmed_at.is_not(None)).order_by(Receipt.id.desc())
+        )
+    )
+
+
+async def being_fixed(
+    session: AsyncSession, household_id: str, line_user_id: str, *, since: datetime
+) -> Receipt | None:
+    """直しを受け付けているもの。いくつかあれば、最後に触ったもの。"""
+    return await session.scalar(
+        select(Receipt)
+        .where(
+            Receipt.household_id == household_id,
+            Receipt.sent_by == line_user_id,
+            Receipt.fix_opened_at >= since,
+        )
+        .order_by(Receipt.fix_opened_at.desc())
+        .limit(1)
+    )
+
+
 async def same_purchases(session: AsyncSession, receipt: Receipt) -> list[Receipt]:
     """同じ店・同じ日・同じ時刻の、ほかのレシート。新しい順。"""
     return list(

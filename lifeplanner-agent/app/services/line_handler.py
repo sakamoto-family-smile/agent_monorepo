@@ -43,7 +43,7 @@ from services.line_period import (
 )
 from services.llm_client import LLMClient
 from services.networth import compute_networth
-from services.receipts.answers import answer_text, parse_answer
+from services.receipts.answers import answer_text, fix_text, parse_answer
 from services.receipts.intake import receive_photo
 from services.summary import compute_summary
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -86,6 +86,7 @@ QUESTION_EXAMPLES = (
 RECEIPT_HELP = (
     "■ レシート\n"
     "レシートの写真を送ると、品目を読み取って保存します (1 枚ずつ、全体が写るように)\n"
+    "レシート 直す — 直前に送った 1 枚の、読み違いや分類を直す\n"
     "レシート 取り消し — 直前に送った 1 枚を消す"
 )
 
@@ -169,9 +170,14 @@ async def _handle_text(event: LineTextEvent, deps: HandlerDeps) -> None:
         await _confirm_import(event, link, deps)
         return
 
-    answer = parse_answer(raw) if config.settings.receipt_enabled else None
-    if answer is not None:
-        reply = await answer_text(deps.session, link.household_id, event.line_user_id, answer)
+    reply = None
+    if config.settings.receipt_enabled:
+        answer = parse_answer(raw)
+        if answer is not None:
+            reply = await answer_text(deps.session, link.household_id, event.line_user_id, answer)
+        else:
+            reply = await fix_text(deps.session, link.household_id, event.line_user_id, raw)
+    if reply is not None:
         await deps.line_client.reply_text(
             reply_token=event.reply_token, text=reply.text, quick_replies=reply.quick_replies
         )

@@ -1,5 +1,5 @@
 .PHONY: install sync run test lint format check clean help
-.PHONY: local-up local-up-private local-down local-logs local-ps local-config backup-now offsite offsite-install offsite-uninstall local-data-dir
+.PHONY: local-up local-up-private local-down local-logs local-ps local-config backup-now receipt-accuracy offsite offsite-install offsite-uninstall local-data-dir
 
 PYTHON ?= uv run
 APP_PORT ?= 8001
@@ -22,6 +22,7 @@ help:
 	@echo "  local-up-private  backend のみで起動 (Funnel なし)"
 	@echo "  local-down / local-logs / local-ps / local-config"
 	@echo "  backup-now        今日のバックアップを今すぐ作る (data/local/backup/)"
+	@echo "  receipt-accuracy  レシートの読み取りの精度 (AGAIN=10 で新しい 10 枚を読み直す)"
 	@echo "  offsite           外部 SSD にコピー (LIFEPLANNER_OFFSITE_DIR=...)。offsite-install で毎日 4:50 に"
 
 install:
@@ -74,6 +75,9 @@ local-config:
 
 backup-now:
 	$(COMPOSE) exec backend python -m services.backup
+
+receipt-accuracy:
+	$(COMPOSE) exec backend python -m services.receipts.accuracy $(if $(AGAIN),--again $(AGAIN))
 
 offsite:
 	scripts/offsite_backup.sh copy
