@@ -228,6 +228,27 @@ def test_raw_store_prune_older_than_and_stale_parts(tmp_path):
     assert new.exists() and not old.parent.exists()
 
 
+def test_raw_store_prune_removes_read_only_files_without_chmod(tmp_path, monkeypatch):
+    """Docker Desktop のマウント越しでは、ホスト側で 0444 のファイルに chmod できない (EACCES)。"""
+    from src.common import raw_store
+
+    store = RawStore(tmp_path / "raw")
+    single = store.path_for("osv", "incr-old.jsonl.gz", day="2000-01-01")
+    nested = store.path_for("osv", "bulk-old/PyPI.zip", day="2000-01-01")
+    nested.parent.mkdir(parents=True)
+    for p in (single, nested):
+        p.write_bytes(b"z")
+        p.chmod(0o444)
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(raw_store.os, "chmod", deny)
+    removed = store.prune_older_than("osv", timedelta(days=30))
+    assert sorted(p.name for p in removed) == ["bulk-old", "incr-old.jsonl.gz"]
+    assert not single.parent.exists()
+
+
 def test_raw_store_prune_drops_incomplete_runs(tmp_path):
     store = RawStore(tmp_path / "raw")
     for run in ("full-a", "full-b", "full-c"):

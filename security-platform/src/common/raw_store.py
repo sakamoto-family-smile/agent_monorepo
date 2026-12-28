@@ -121,14 +121,12 @@ class RawStore:
 
 
 def _remove(p: Path) -> None:
-    _make_writable(p)
+    """読み取り専用のまま消す (削除に要るのは親ディレクトリの書き込み権限だけ)。
+
+    先に chmod すると、Docker Desktop のマウント越しではホスト側で 0444 のファイルに EACCES が返り、
+    消せるはずのものも消せなくなる。
+    """
     if p.is_dir():
         shutil.rmtree(p)
     else:
         p.unlink()
-
-
-def _make_writable(path: Path) -> None:
-    targets = [path, *path.rglob("*")] if path.is_dir() else [path]
-    for t in targets:
-        t.chmod(t.stat().st_mode | stat.S_IWUSR)
