@@ -1,32 +1,47 @@
-"""レシートについての、決まった言葉の返事 (取り消し・撮り直し・別の買い物・読めない写真を消す)。"""
+"""レシートについての、決まった言葉の返事 (取り消し・撮り直し・合っています・直すなど) と、直しの受け付け。"""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from models.db import Receipt
-from repositories.receipt import latest_sent, unread_receipts, unsure_receipts
+from repositories.receipt import being_fixed, latest_sent, unread_receipts, unsure_receipts
+from services.receipts.content import dump, load, restore, save, show
+from services.receipts.fixes import HOW_TO_FIX, FixError, apply_fixes, parse_fixes
+from services.receipts.parse import problems
 from services.receipts.reading import (
     CANCEL,
+    CHECK,
     DISCARD,
+    FIX,
+    OK,
     RETAKE,
+    RIGHT,
     SEPARATE,
     Reply,
     ask_if_retake,
     describe,
+    mark_duplicate,
     remove,
+    show_receipt,
+    with_retake_question,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
 CANCEL_WITHIN = timedelta(days=1)
+# 「直す」のあと、続けて送られた文を直しとして受け取る時間
+FIX_WITHIN = timedelta(hours=1)
+NOTHING_TO_FIX = "確かめられるレシートはありません。"
 
 _PATTERNS = {
     CANCEL: re.compile(r"レシート\s*取り?消し?"),
     DISCARD: re.compile(r"レシート\s*読めない写真を消す"),
     RETAKE: re.compile(r"レシート\s*撮り?直し(?:\s*(\d{1,9}))?"),
     SEPARATE: re.compile(r"レシート\s*別の買い物(?:\s*(\d{1,9}))?"),
+    RIGHT: re.compile(r"レシート\s*合って(?:い?ます|る)(?:\s*(\d{1,9}))?"),
+    FIX: re.compile(r"レシート\s*直す(?:\s*(\d{1,9}))?"),
 }
 
 
@@ -51,7 +66,76 @@ async def answer_text(
         return await _cancel(session, household_id, line_user_id)
     if answer.kind == DISCARD:
         return await _discard_unread(session, household_id, line_user_id)
+    if answer.kind in (RIGHT, FIX):
+        receipt = await _readable(session, household_id, line_user_id, answer.receipt_id)
+        if receipt is None:
+            return Reply(NOTHING_TO_FIX)
+        return await (_confirm if answer.kind == RIGHT else _open)(session, receipt)
     return await _settle(session, household_id, line_user_id, answer)
+
+
+async def fix_text(session: AsyncSession, household_id: str, line_user_id: str, text: str) -> Reply | None:
+    """直しを受け付けていない・直しでない文なら None。"""
+    now = datetime.now(UTC)
+    receipt = await being_fixed(session, household_id, line_user_id, since=now - FIX_WITHIN)
+    if receipt is None:
+        return None
+    today = date.today()
+    before = await load(session, receipt)
+    original = restore(receipt.original) if receipt.original else before
+    try:
+        fixes = parse_fixes(text, today)
+        if fixes is None:
+            return None
+        last = max((i.position for i in (*original.items, *before.items)), default=0)
+        read = apply_fixes(before, fixes, last)
+    except FixError as e:
+        return Reply(f"{e}\n\n{HOW_TO_FIX}\n\n終わるときは「{RIGHT}」と送ってください。", (f"{RIGHT} {receipt.id}",))
+    found = problems(read, today)
+    receipt.original = dump(original)
+    receipt.status = CHECK if found else OK
+    receipt.fix_opened_at, receipt.confirmed_at = now, None
+    await save(session, receipt, read)
+    old = None
+    if (before.store, before.purchased_on, before.total) != (read.store, read.purchased_on, read.total):
+        old = await mark_duplicate(session, receipt)
+    await session.commit()
+    shown = show_receipt(receipt, read, found, f"{describe(receipt)} を直しました。")
+    return with_retake_question(shown, receipt, old)
+
+
+async def _readable(
+    session: AsyncSession, household_id: str, line_user_id: str, receipt_id: int | None
+) -> Receipt | None:
+    """自分が送って、読み取りが済んでいるもの。番号が無ければ直前の 1 枚。"""
+    if receipt_id is None:
+        since = datetime.now(UTC) - CANCEL_WITHIN
+        receipt = await latest_sent(session, household_id, line_user_id, since=since)
+    else:
+        receipt = await session.get(Receipt, receipt_id)
+    if receipt is None or (receipt.household_id, receipt.sent_by) != (household_id, line_user_id):
+        return None
+    return receipt if receipt.status in (OK, CHECK) else None
+
+
+async def _open(session: AsyncSession, receipt: Receipt) -> Reply:
+    receipt.fix_opened_at = datetime.now(UTC)
+    await session.commit()
+    read = await load(session, receipt)
+    return Reply(f"{describe(receipt)}\n{show(read)}\n\n{HOW_TO_FIX}")
+
+
+async def _confirm(session: AsyncSession, receipt: Receipt) -> Reply:
+    read = await load(session, receipt)
+    found = problems(read, receipt.last_read_on)
+    if found:
+        reasons = "\n".join(f"・{p}" for p in found)
+        return Reply(f"まだ確かめが必要です。\n{reasons}\n「{FIX}」で直してください。", (f"{FIX} {receipt.id}",))
+    receipt.status = OK
+    receipt.confirmed_at = datetime.now(UTC)
+    receipt.fix_opened_at = None
+    await session.commit()
+    return Reply(f"ありがとうございます。{describe(receipt)} を確かめ済みにしました。")
 
 
 async def _cancel(session: AsyncSession, household_id: str, line_user_id: str) -> Reply:

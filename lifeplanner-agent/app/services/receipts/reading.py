@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 
-from models.db import Receipt, ReceiptItem
+from models.db import Receipt
 from repositories.receipt import delete_receipt, same_purchases
 from services.receipts import store
+from services.receipts.content import save, show
+from services.receipts.learned import apply_learned
 from services.receipts.parse import ReadReceipt, problems
 from services.receipts.reader import ReadError, ReceiptReader
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +24,7 @@ WAITING, OK, CHECK, UNREAD = "waiting", "ok", "check", "unread"
 MAX_READS = 4
 
 RETAKE, SEPARATE, CANCEL = "レシート 撮り直し", "レシート 別の買い物", "レシート 取り消し"
+RIGHT, FIX = "レシート 合っています", "レシート 直す"
 DISCARD = "レシート 読めない写真を消す"
 
 LATER = "いまは読み取れないので、写真だけ保存しました。明日以降に読み取って、結果を知らせます。"
@@ -93,46 +97,55 @@ async def _failed(session: AsyncSession, receipt: Receipt) -> Reply | None:
     return Reply(LATER) if receipt.read_count == 1 else None
 
 
-async def _apply(session: AsyncSession, receipt: Receipt, read: ReadReceipt, today: date) -> Reply:
+async def _apply(session: AsyncSession, receipt: Receipt, raw: ReadReceipt, today: date) -> Reply:
+    learned = await apply_learned(session, receipt.household_id, raw)
+    read = learned.read
     found = problems(read, today)
     receipt.status = CHECK if found else OK
-    receipt.store = read.store
-    receipt.purchased_on = read.purchased_on
-    receipt.purchased_time = read.purchased_time
-    receipt.total = read.total
-    receipt.tax = read.tax
-    receipt.discount = read.discount
-    receipt.payments = [{"method": method, "amount": amount} for method, amount in read.payments]
-    session.add_all(
-        ReceiptItem(
-            receipt_id=receipt.id,
-            position=n,
-            name=item.name,
-            quantity=item.quantity,
-            amount=item.amount,
-            discount=item.discount,
-            tax_rate=item.tax_rate,
-            category=item.category,
-            subcategory=item.subcategory,
-            detail=item.detail,
-        )
-        for n, item in enumerate(read.items, start=1)
-    )
-    old = await _same_purchase(session, receipt)
-    receipt.duplicate_of = old.id if old else None
+    await save(session, receipt, read)
+    old = await mark_duplicate(session, receipt)
     await session.commit()
 
-    lines = [f"{describe(receipt)}、{len(read.items)}品 を保存しました。"]
+    notes = []
+    if learned.is_store_changed:
+        notes.append("前に直した店名を使いました。")
+    if learned.positions:
+        notes.append(f"前に直した内容を使った品: {'、'.join(map(str, learned.positions))}")
+    shown = show_receipt(receipt, read, found, f"{describe(receipt)}、{len(read.items)}品 を保存しました。", notes)
+    return with_retake_question(shown, receipt, old)
+
+
+def with_retake_question(shown: Reply, receipt: Receipt, old: Receipt | None) -> Reply:
+    if old is None:
+        return shown
+    asked = ask_if_retake(receipt, old)
+    return Reply(f"{shown.text}\n\n{asked.text}", asked.quick_replies)
+
+
+def show_receipt(
+    receipt: Receipt, read: ReadReceipt, found: tuple[str, ...], title: str, notes: Sequence[str] = ()
+) -> Reply:
+    """中身と、確かめが必要な理由。found は problems() の結果。"""
+    lines = [title, "", show(read), *notes, ""]
     if found:
         lines += [
             "確かめが必要なため、内訳には使いません。",
             *(f"・{p}" for p in found),
-            "レシート全体が写るように、もう一度撮って送ってください。",
+            f"「{FIX}」で違うところを直すか、レシート全体が写るように、もう一度撮って送ってください。",
         ]
-    if old is None:
-        return Reply("\n".join(lines))
-    asked = ask_if_retake(receipt, old)
-    return Reply("\n".join([*lines, "", asked.text]), asked.quick_replies)
+    else:
+        lines.append(f"違うところがあれば「{FIX}」、無ければ「{RIGHT}」と送ってください。")
+    buttons = [f"{FIX} {receipt.id}"]
+    if not problems(replace(read, is_cut_off=False), receipt.last_read_on):
+        buttons.insert(0, f"{RIGHT} {receipt.id}")
+    return Reply("\n".join(lines), tuple(buttons))
+
+
+async def mark_duplicate(session: AsyncSession, receipt: Receipt) -> Receipt | None:
+    """commit は呼び出し側で行う。"""
+    old = await _same_purchase(session, receipt)
+    receipt.duplicate_of = old.id if old else None
+    return old
 
 
 async def _same_purchase(session: AsyncSession, receipt: Receipt) -> Receipt | None:
@@ -140,6 +153,8 @@ async def _same_purchase(session: AsyncSession, receipt: Receipt) -> Receipt | N
     if not receipt.store or receipt.purchased_on is None:
         return None
     for other in await same_purchases(session, receipt):
+        if other.duplicate_of == receipt.id:  # 互いを指すと、どちらも使われなくなる
+            continue
         if other.total == receipt.total or CHECK in (other.status, receipt.status):
             return other
     return None

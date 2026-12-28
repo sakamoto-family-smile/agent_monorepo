@@ -14,7 +14,9 @@ from services.receipts.categories import CATEGORIES, DETAILS, FALLBACK
 MAX_ITEMS = 200
 MAX_PAYMENTS = 10
 MAX_TEXT = 100
+MAX_RAW_TEXT = 500  # 長い文字列で正規表現が遅くならないように
 MAX_YEN = 10_000_000
+NO_NAME = "(品名なし)"
 MAX_AGE = timedelta(days=400)
 TAX_RATES = (0, 8, 10)
 
@@ -38,6 +40,8 @@ class ReadItem:
     category: str = FALLBACK
     subcategory: str = ""
     detail: str = ""
+    position: int = 0  # LINE に出す番号
+    read_name: str = ""  # 写真のとおりの品名。人が足した品は空
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,7 @@ class ReadReceipt:
     payments: tuple[tuple[str, int], ...]
     items: tuple[ReadItem, ...]
     is_cut_off: bool
+    read_store: str = ""  # 写真のとおりの店名
 
     @property
     def items_total(self) -> int:
@@ -60,7 +65,7 @@ class ReadReceipt:
 def clean(value: Any) -> str:
     if not isinstance(value, str):
         return ""
-    text = _LONG_NUMBER.sub("", unicodedata.normalize("NFKC", value))
+    text = _LONG_NUMBER.sub("", unicodedata.normalize("NFKC", value[:MAX_RAW_TEXT]))
     return " ".join(text.split())[:MAX_TEXT]
 
 
@@ -96,13 +101,14 @@ def _list(data: Mapping[str, Any], key: str, limit: int) -> list[Mapping[str, An
     return rows
 
 
-def _item(row: Mapping[str, Any]) -> ReadItem:
+def _item(position: int, row: Mapping[str, Any]) -> ReadItem:
+    name = clean(row.get("name")) or NO_NAME
     category = row.get("category")
     category = category if category in CATEGORIES else FALLBACK
     subcategory, detail = row.get("subcategory"), row.get("detail")
     quantity = _yen(row.get("quantity"))
     return ReadItem(
-        name=clean(row.get("name")) or "(品名なし)",
+        name=name,
         amount=_required_yen(row.get("amount")),
         quantity=quantity if quantity and quantity > 0 else 1,
         discount=abs(_yen(row.get("discount")) or 0),
@@ -110,6 +116,8 @@ def _item(row: Mapping[str, Any]) -> ReadItem:
         category=category,
         subcategory=subcategory if subcategory in CATEGORIES[category] else "",
         detail=detail if detail in DETAILS else "",
+        position=position,
+        read_name=name,
     )
 
 
@@ -119,8 +127,10 @@ def parse_output(data: Any) -> ReadReceipt | None:
         raise OutputError("shape")
     if not data["is_receipt"]:
         return None
+    store = clean(data.get("store"))
     return ReadReceipt(
-        store=clean(data.get("store")),
+        store=store,
+        read_store=store,
         purchased_on=_date(data.get("date")),
         purchased_time=_time(data.get("time")),
         total=_yen(data.get("total")),
@@ -130,7 +140,7 @@ def parse_output(data: Any) -> ReadReceipt | None:
             (clean(p.get("method")) or "不明", _required_yen(p.get("amount")))
             for p in _list(data, "payments", MAX_PAYMENTS)
         ),
-        items=tuple(_item(row) for row in _list(data, "items", MAX_ITEMS)),
+        items=tuple(_item(n, row) for n, row in enumerate(_list(data, "items", MAX_ITEMS), start=1)),
         is_cut_off=data.get("is_cut_off") is not False,
     )
 

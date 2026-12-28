@@ -383,6 +383,7 @@ class Receipt(Base):
     # waiting (読み取り待ち) / ok / check (要確認。内訳に使わない) / unread (読めなかった)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     store: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    read_store: Mapped[str] = mapped_column(String(120), nullable=False, default="", server_default="")  # 写真のとおり
     purchased_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     purchased_time: Mapped[str] = mapped_column(String(5), nullable=False, default="")  # HH:MM
     total: Mapped[Decimal | None] = mapped_column(Numeric(14, 0), nullable=True)
@@ -391,6 +392,10 @@ class Receipt(Base):
     payments: Mapped[list] = mapped_column(JSON, nullable=False, default=list)  # [{method, amount}]
     # 同じ買い物に見えるレシート。撮り直しかを聞いて、答えを待つ間だけ入れる
     duplicate_of: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 人が初めて直す前の内容。直していなければ空
+    original: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    fix_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 直しを受け付け中
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 人が正しいと言った
     read_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_read_on: Mapped[date] = mapped_column(Date, nullable=False)
     sent_by: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -411,6 +416,8 @@ class ReceiptItem(Base):
     )
     position: Mapped[int] = mapped_column(Integer, nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    # 写真のとおりの品名。人が足した品は空
+    read_name: Mapped[str] = mapped_column(String(120), nullable=False, default="", server_default="")
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False)  # 値引き前
     discount: Mapped[Decimal] = mapped_column(Numeric(14, 0), nullable=False)
