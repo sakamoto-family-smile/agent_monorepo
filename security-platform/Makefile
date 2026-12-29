@@ -4,7 +4,7 @@
         test clean logs \
         vuln-migrate intel-bootstrap intel-osv intel-osv-full intel-kev intel-epss intel-reports intel-extract intel-claims \
         llm-check llm-run llm-eval \
-        intel-health remediation-mirror remediation-status remediation-retry detection-scan detection-findings detection-images detection-host host-inventory-install host-inventory-uninstall detection-exceptions notify-test notify-digest notify-news notify-news-weekly notify-health analytics duck-ui up down ps logs-vuln
+        intel-health remediation-mirror remediation-status remediation-retry detection-scan detection-findings detection-images detection-host host-inventory-install host-inventory-uninstall host-check host-health hostcheck-install hostcheck-uninstall detection-exceptions notify-test notify-digest notify-news notify-news-weekly notify-health analytics duck-ui up down ps logs-vuln
 
 # ── defaults ────────────────────────────────────────────────────────────────
 DASHBOARD_PORT ?= 8000
@@ -57,6 +57,8 @@ help:
 	@echo "    detection-scan lockfile・本番イメージを照合して findings を更新  detection-findings  未対応の Finding 一覧"
 	@echo "    detection-images 本番イメージの SBOM を作る (ホストで gcloud・docker を使う。デプロイのたびに実行)"
 	@echo "    detection-host   開発 PC のツール一覧を作る (ホストで実行)。定期実行は host-inventory-install (launchd、1 日 1 回)"
+	@echo "    host-check       Mac とコンテナの状態を集める (ホストで実行。ARGS='--only macos' で表示だけ)。定期実行は hostcheck-install (launchd、1 時間ごと)"
+	@echo "    host-health      直近 24 時間の収集を確かめる (止まっている・確認できない項目があれば exit 1)"
 	@echo "    detection-exceptions ARGS='list|add ...|revoke <id>'  例外 (誤検知・リスク受容) の管理"
 	@echo "    notify-test    LINE にテスト送信   notify-digest  日次まとめを今すぐ送る   notify-health  監視項目の状態"
 	@echo "    notify-news    重大ニュースを今すぐ送る (DRY_RUN=1 で表示だけ)"
@@ -230,6 +232,19 @@ host-inventory-install:
 
 host-inventory-uninstall:
 	scripts/host-inventory-launchd.sh uninstall
+
+# ホストで実行する (macOS と docker の状態を読む。data/host/snapshots/ に書くだけ)
+host-check:
+	scripts/hostcheck.sh $(ARGS)
+
+host-health:
+	uv run python -m src.hostcheck health
+
+hostcheck-install:
+	scripts/hostcheck-launchd.sh install
+
+hostcheck-uninstall:
+	scripts/hostcheck-launchd.sh uninstall
 
 analytics:
 	$(COMPOSE) run --rm --no-deps analytics python -m src.analytics build
