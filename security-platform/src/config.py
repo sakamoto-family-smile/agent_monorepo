@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     host_inventory_roots: str = "~/development"  # CSV。この下の .mcp.json を探す
     host_inventory_max_age_hours: int = 48  # これより古い一覧は「収集が止まっている」と通知する (1 日 1 回なので 1 回の取りこぼしは許す)
     host_history_days: int = 90  # 過去に入っていた版も、悪性パッケージとはこの日数ぶん照合する
+    # Mac の状態の収集 (make host-check はホストで実行。launchd で 1 時間ごと)
+    hostcheck_max_age_hours: int = 3  # 最後の収集がこれより古いと「止まっている」とみなす
+    host_snapshot_retention_days: int = 30
 
     # 通知 (notify サービス)。LINE は line_channel_access_token / line_user_ids を使う。
     # 認証情報は config/notify.env から notify コンテナにだけ渡す

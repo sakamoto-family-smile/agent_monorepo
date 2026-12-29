@@ -178,6 +178,7 @@ make detection-scan      # lockfile・本番イメージを照合して findings
 make detection-findings  # 未対応の Finding を優先度・期限順に表示
 make detection-images    # 本番イメージの SBOM を作る (ホストで実行。下記)
 make detection-host      # 開発 PC のツール一覧を作る (ホストで実行。定期実行は make host-inventory-install)
+make host-check          # Mac とコンテナの状態を集める (ホストで実行。定期実行は make hostcheck-install)
 make detection-exceptions ARGS="list"   # 例外の一覧 (add / revoke は下記)
 make notify-test         # LINE にテスト送信
 make notify-digest       # 日次まとめを今すぐ送る (その日にまだ送っていなければ)
@@ -204,6 +205,8 @@ Docker Desktop の VM をまたいで同じ WAL ファイルを共有するこ�
 | `MIN_FREE_DISK_GB` | 10 | 空きがこれを下回ったら全量のダウンロードを止める |
 | `IMAGE_SBOM_MAX_AGE_DAYS` | 7 | 本番イメージの SBOM がこれより古いと照合時に警告する |
 | `HOST_HISTORY_DAYS` | 90 | 開発 PC で過去に入っていた版を、悪性パッケージとだけ照合し続ける日数 |
+| `HOSTCHECK_MAX_AGE_HOURS` | 3 | Mac の状態の収集がこれより古いと、`make host-health` が止まっているとみなす |
+| `HOST_SNAPSHOT_RETENTION_DAYS` | 30 | Mac の状態のファイルを残す日数 |
 | `HOST_INVENTORY_MAX_AGE_HOURS` | 48 | 開発 PC のツール一覧がこれより古いと、収集が止まっているとして通知する |
 
 `make detection-images` はホストで動くので、環境変数か `config/.env` の `GCP_PROJECT`
@@ -245,6 +248,7 @@ Docker Desktop の VM をまたいで同じ WAL ファイルを共有するこ�
 | main の写し | `data/remediation/main` → `snapshots/<sha>/` | remediation | origin/main のコミットの中身 (GitHub の tarball)。detection はこれを照合する。1 つ前の世代まで残す |
 | SBOM | `data/sbom/images/<service_id>.json` + `blobs/sha256-<digest>.cdx.json` | `make detection-images` (ホスト) | 本番イメージの SBOM (CycloneDX)。ダイジェストごとに 1 つ、参照されなくなったら消す |
 | ツール一覧 | `data/sbom/hosts/<host_id>.json` | `make detection-host` (ホスト、launchd) | 開発 PC のツール一覧 (独自の JSON)。本人だけが読める権限 (0600) で書く。過去の版は detection.db の `host_components` |
+| Mac の状態 | `data/host/snapshots/<時刻>.json` | `make host-check` (ホスト、launchd) | macOS の設定・常駐するもの・待ち受けポート・コンテナの動かし方・公開口。本人だけが読める権限 (0600) で書き、30 日で消す |
 | イベント | 各 DB の `events` + `data/events/type=*/dt=*/<producer>.jsonl` | 発行側 | 受信側は発行側 DB を読み取り専用で開き、自分の `event_cursors` で位置を持つ |
 | 分析 DB | `data/security.duckdb` | analytics | dbt で組み立てる。スキーマ `staging` / `marts` / `history` |
 | osv-scanner DB | `data/osv-db/osv-scanner/<ecosystem>/all.zip` | intel | osv-scanner でのオフライン照合用。OSV 全量取得のたびに更新 (A2 は intel.db の契約ビューで照合するので使っていない) |
@@ -459,6 +463,30 @@ make detection-images   # = uv run python -m src.detection images (gcloud にロ
 | 同梱ライブラリ (`pkg:pypi` / `pkg:npm`) | `PyPI` / `npm` | lockfile と同じ。ベースイメージの pip など lockfile に無いものも拾う |
 
 Ubuntu・Alpine の OS パッケージやその他の種類は SBOM には残すが、照合は未対応 (件数だけ数える)。
+
+### Mac とコンテナの状態の収集 (PROPOSAL-0023)
+
+Mac 本体の設定とコンテナの動かし方を 1 時間ごとに集める。今は集めるだけで、良し悪しの判定と通知は後の PR で足す。
+
+```bash
+make host-check                              # 1 回集めて data/host/snapshots/ に置く
+make host-check ARGS='--only macos.firewall' # 項目を絞って表示する (保存しない)
+make hostcheck-install                       # launchd に登録する (毎時 10 分とログイン時)
+make host-health                             # 直近 24 時間に止まっていないか、確認できない項目が無いか
+```
+
+| 項目 | 内容 |
+|---|---|
+| `macos.*` | 版・FileVault・SIP・Gatekeeper・ファイアウォール・自動更新・画面ロック・自動ログイン・共有・XProtect・電源 |
+| `persistence.*` | LaunchAgents / Daemons・読み込み済みのジョブ (Apple 以外)・cron・構成プロファイル・管理者・sudoers の一覧 |
+| `network.listening` | 待ち受けている TCP ポートと公開範囲 |
+| `docker.*` | 動いているコンテナのユーザー・権限・ポート・マウント・healthcheck |
+| `tailscale.*` | Mac 本体とサイドカーの公開口。サイドカーは origin/main の設定ファイルと同じかも調べる |
+
+- 各項目は、値が取れた `ok` か、理由つきの `unknown` のどちらかになる。`unknown` は「問題なし」ではない。
+- 管理者権限は使わない。そのため sudoers は中身ではなく更新日時とサイズを見る。構成プロファイルはユーザーのものと MDM の有無だけ、
+  ログイン項目は起動した常駐プログラムだけが分かる (一覧の取得は管理者の許可を求めて止まる)。UDP は調べない。
+- コンテナの env・起動の引数、常駐するものの引数は残さない (認証情報が入りうるため)。
 
 ### 開発 PC の照合
 
