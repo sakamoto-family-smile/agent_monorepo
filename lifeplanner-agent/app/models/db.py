@@ -372,6 +372,8 @@ class Receipt(Base):
     __table_args__ = (
         UniqueConstraint("household_id", "image_sha256", name="uq_receipts_image"),
         Index("ix_receipts_household_day", "household_id", "purchased_on"),
+        # 1 つの明細につながるレシートは 1 枚だけ
+        Index("uq_receipts_transaction", "household_id", "transaction_source_id", unique=True),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -396,6 +398,13 @@ class Receipt(Base):
     original: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     fix_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 直しを受け付け中
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 人が正しいと言った
+    # つながっている明細 (transactions.source_id)。CSV を取り込み直しても変わらない
+    transaction_source_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    matched_by: Mapped[str | None] = mapped_column(String(8), nullable=True)  # auto / user
+    # これまでに聞いた明細 (source_id)。位置がボタンの番号なので、足すだけで並べ替えない
+    match_asked: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    # 人が「違う」と答えた明細 (source_id)
+    match_rejected: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     read_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_read_on: Mapped[date] = mapped_column(Date, nullable=False)
     sent_by: Mapped[str] = mapped_column(String(64), nullable=False)

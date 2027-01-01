@@ -17,9 +17,12 @@ MAX_TEXT = 100
 MAX_RAW_TEXT = 500  # 長い文字列で正規表現が遅くならないように
 MAX_YEN = 10_000_000
 NO_NAME = "(品名なし)"
+# カードの売上票など、品目の載っていないもの。合計だけの 1 行にして、分類は人に聞く
+WHOLE = "(品目なし)"
 MAX_AGE = timedelta(days=400)
 TAX_RATES = (0, 8, 10)
 CUT_OFF = "レシートの一部が写っていないようです"
+NO_ITEMS = "品目が載っていないので、何の支払いかわかりません"
 
 # 会員番号・カード番号・電話番号など。03(1234)5678 のような区切りや、見えない文字が挟まっていても消す。
 # 伏せ字 (****1234) の残りも消す。XXXL のような品名は残す
@@ -129,6 +132,18 @@ def _with_printed_tax(read: ReadReceipt, printed: int) -> ReadReceipt:
     return replace(read, tax=printed)
 
 
+def with_whole_item(read: ReadReceipt) -> ReadReceipt:
+    """品目が 1 つも無ければ、合計と同じ額の 1 行を入れる。切れている写真は、撮り直してもらうので入れない。"""
+    if read.items or read.is_cut_off or not read.total or read.total < 0:
+        return read
+    whole = ReadItem(name=WHOLE, amount=read.total - read.tax + read.discount, position=1, read_name=WHOLE)
+    return replace(read, items=(whole,))
+
+
+def needs_label(read: ReadReceipt) -> bool:
+    return any(i.name == WHOLE and i.category == FALLBACK for i in read.items)
+
+
 def parse_output(data: Any) -> ReadReceipt | None:
     """レシートでなければ None。"""
     if not isinstance(data, Mapping) or not isinstance(data.get("is_receipt"), bool):
@@ -151,7 +166,7 @@ def parse_output(data: Any) -> ReadReceipt | None:
         items=tuple(_item(n, row) for n, row in enumerate(_list(data, "items", MAX_ITEMS), start=1)),
         is_cut_off=data.get("is_cut_off") is not False,
     )
-    return _with_printed_tax(read, abs(_yen(data.get("tax_printed")) or 0))
+    return with_whole_item(_with_printed_tax(read, abs(_yen(data.get("tax_printed")) or 0)))
 
 
 def problems(read: ReadReceipt, today: date) -> tuple[str, ...]:
@@ -172,6 +187,8 @@ def problems(read: ReadReceipt, today: date) -> tuple[str, ...]:
         found.append("品目が読めません")
     elif read.items_total != read.total:
         found.append(f"品目の合計 {read.items_total:,}円 が、レシートの合計 {read.total:,}円 と合いません")
+    if needs_label(read):
+        found.append(NO_ITEMS)
     paid = sum(amount for _, amount in read.payments)
     if read.payments and paid != read.total:
         found.append(f"支払いの合計 {paid:,}円 が、レシートの合計 {read.total:,}円 と合いません")

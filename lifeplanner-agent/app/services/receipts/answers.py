@@ -8,22 +8,29 @@ from datetime import UTC, date, datetime, timedelta
 
 from models.db import Receipt
 from repositories.receipt import being_fixed, latest_sent, unconfirmed_receipts, unread_receipts, unsure_receipts
+from services.receipts import statement
 from services.receipts.content import dump, load, restore, save, show
 from services.receipts.fixes import HOW_TO_FIX, FixError, apply_fixes, parse_fixes
-from services.receipts.parse import CUT_OFF, problems
+from services.receipts.matching import match_note, rematch
+from services.receipts.parse import CUT_OFF, needs_label, problems
 from services.receipts.reading import (
     CANCEL,
     CHECK,
     DISCARD,
     FIX,
+    LABEL,
+    NOT_THERE,
     OK,
     RETAKE,
     RIGHT,
     SEPARATE,
+    STATEMENT,
     UNCONFIRMED,
+    UNLINK,
     Reply,
     ask_if_retake,
     describe,
+    label_buttons,
     mark_duplicate,
     remove,
     show_receipt,
@@ -46,6 +53,10 @@ _PATTERNS = {
     RIGHT: re.compile(r"レシート\s*合って(?:い?ます|る)(?:\s*(\d{1,9}))?"),
     FIX: re.compile(r"レシート\s*直す(?:\s*(\d{1,9}))?"),
     UNCONFIRMED: re.compile(r"レシート\s*未確認(?:\s*(\d{1,9}))?"),
+    LABEL: re.compile(r"レシート\s*分類\s*(\d{1,9})\s+(\S.{0,20})"),
+    STATEMENT: re.compile(r"レシート\s*明細(?:\s*(\d{1,9})-(\d{1,3}))?"),
+    NOT_THERE: re.compile(r"レシート\s*この中に(?:無|な)い\s*(\d{1,9})-(\d{1,3})"),
+    UNLINK: re.compile(r"レシート\s*外す\s*(\d{1,9})"),
 }
 
 
@@ -53,13 +64,14 @@ _PATTERNS = {
 class Answer:
     kind: str
     receipt_id: int | None = None  # ボタンに付けた番号。手で打った文には無い
+    choice: str = ""  # 分類の言葉か、明細の番号
 
 
 def parse_answer(text: str) -> Answer | None:
     for kind, pattern in _PATTERNS.items():
         if found := pattern.fullmatch(text.strip()):
-            number = found[1] if pattern.groups else None
-            return Answer(kind, int(number) if number else None)
+            number, choice = (*found.groups(), None, None)[:2]
+            return Answer(kind, int(number) if number else None, choice or "")
     return None
 
 
@@ -72,6 +84,16 @@ async def answer_text(
         return await _discard_unread(session, household_id, line_user_id)
     if answer.kind == UNCONFIRMED:
         return await _show_unconfirmed(session, household_id, line_user_id, answer.receipt_id)
+    if answer.kind == STATEMENT:
+        if answer.receipt_id is None:
+            return await statement.overview(session, household_id)
+        return await statement.choose(session, household_id, answer.receipt_id, int(answer.choice))
+    if answer.kind == NOT_THERE:
+        return await statement.not_there(session, household_id, answer.receipt_id, int(answer.choice))
+    if answer.kind == UNLINK:
+        return await statement.take_off(session, household_id, answer.receipt_id)
+    if answer.kind == LABEL:
+        return await _label(session, household_id, line_user_id, answer)
     if answer.kind in (RIGHT, FIX):
         receipt = await _readable(session, household_id, line_user_id, answer.receipt_id)
         if receipt is None:
@@ -82,21 +104,39 @@ async def answer_text(
 
 async def fix_text(session: AsyncSession, household_id: str, line_user_id: str, text: str) -> Reply | None:
     """直しを受け付けていない・直しでない文なら None。"""
-    now = datetime.now(UTC)
-    receipt = await being_fixed(session, household_id, line_user_id, since=now - FIX_WITHIN)
+    receipt = await being_fixed(session, household_id, line_user_id, since=datetime.now(UTC) - FIX_WITHIN)
     if receipt is None:
         return None
-    today = date.today()
-    before = await load(session, receipt)
-    original = restore(receipt.original) if receipt.original else before
     try:
-        fixes = parse_fixes(text, today)
-        if fixes is None:
-            return None
-        last = max((i.position for i in (*original.items, *before.items)), default=0)
-        read = apply_fixes(before, fixes, last)
+        return await _fix(session, receipt, text)
     except FixError as e:
         return Reply(f"{e}\n\n{HOW_TO_FIX}\n\n終わるときは「{RIGHT}」と送ってください。", (f"{RIGHT} {receipt.id}",))
+
+
+async def _label(session: AsyncSession, household_id: str, line_user_id: str, answer: Answer) -> Reply:
+    """品目の無いレシートの、分類のボタン。"""
+    receipt = await _readable(session, household_id, line_user_id, answer.receipt_id)
+    if receipt is None:
+        return Reply(NOTHING_TO_FIX)
+    if not needs_label(read := await load(session, receipt)):
+        return Reply(f"{describe(receipt)} の分類は決まっています。変えるときは「{FIX} {receipt.id}」と送ってください。")
+    try:
+        fixed = await _fix(session, receipt, f"{read.items[0].position} 分類 {answer.choice}")
+    except FixError:
+        fixed = None
+    return fixed or Reply(f"「{answer.choice}」という分類はありません。ボタンから選んでください。", label_buttons(receipt))
+
+
+async def _fix(session: AsyncSession, receipt: Receipt, text: str) -> Reply | None:
+    """直しでない文なら None。読めない・当てられないなら FixError で、何も変えない。"""
+    now, today = datetime.now(UTC), date.today()
+    before = await load(session, receipt)
+    original = restore(receipt.original) if receipt.original else before
+    fixes = parse_fixes(text, today)
+    if fixes is None:
+        return None
+    last = max((i.position for i in (*original.items, *before.items)), default=0)
+    read = apply_fixes(before, fixes, last)
     found = problems(read, today)
     receipt.original = dump(original)
     receipt.status = CHECK if found else OK
@@ -106,7 +146,8 @@ async def fix_text(session: AsyncSession, household_id: str, line_user_id: str, 
     if (before.store, before.purchased_on, before.total) != (read.store, read.purchased_on, read.total):
         old = await mark_duplicate(session, receipt)
     await session.commit()
-    shown = show_receipt(receipt, read, found, f"{describe(receipt)} を直しました。")
+    note = await match_note(session, receipt)
+    shown = show_receipt(receipt, read, found, f"{describe(receipt)} を直しました。", [note] if note else [])
     return with_retake_question(shown, receipt, old)
 
 
@@ -142,9 +183,11 @@ async def _confirm(session: AsyncSession, receipt: Receipt) -> Reply:
     receipt.fix_opened_at = None
     await session.commit()
     done = f"ありがとうございます。{describe(receipt)} を確かめ済みにしました。"
+    await rematch(session, receipt.household_id)
     left = await unconfirmed_receipts(session, receipt.household_id, receipt.sent_by)
-    if not left:
-        return Reply(done)
+    if not left:  # 読み取りの確かめが済んでから、明細のことを聞く
+        question = await statement.next_question(session, receipt.household_id)
+        return Reply(f"{done}\n\n{question.text}", question.quick_replies) if question else Reply(done)
     shown = await _show_one(session, left, _next_of(left, receipt.id))
     return Reply(f"{done}\n\n確かめていないレシートは、あと {len(left)}枚 です。\n{shown.text}", shown.quick_replies)
 
@@ -228,6 +271,7 @@ async def _settle(session: AsyncSession, household_id: str, line_user_id: str, a
     await session.commit()
     if is_retake and old is not None:
         await remove(session, old)
+    await rematch(session, household_id)
     done = f"{describe(receipt)} のレシートを{'新しい 1 枚に替えました' if is_retake else '別の買い物として残しました'}。"
     asked = await _ask_next(session, await unsure_receipts(session, household_id, line_user_id))
     return Reply(f"{done}\n\n次に、{asked.text}", asked.quick_replies) if asked else Reply(done)

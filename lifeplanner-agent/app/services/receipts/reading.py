@@ -13,7 +13,8 @@ from repositories.receipt import delete_receipt, same_purchases, unconfirmed_rec
 from services.receipts import store
 from services.receipts.content import save, show
 from services.receipts.learned import apply_learned
-from services.receipts.parse import ReadReceipt, problems
+from services.receipts.matching import match_note
+from services.receipts.parse import NO_ITEMS, ReadReceipt, needs_label, problems
 from services.receipts.reader import ReadError, ReceiptReader
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,13 @@ MAX_READS = 4
 RETAKE, SEPARATE, CANCEL = "レシート 撮り直し", "レシート 別の買い物", "レシート 取り消し"
 RIGHT, FIX, UNCONFIRMED = "レシート 合っています", "レシート 直す", "レシート 未確認"
 DISCARD = "レシート 読めない写真を消す"
+LABEL = "レシート 分類"
+STATEMENT, NOT_THERE, UNLINK = "レシート 明細", "レシート この中に無い", "レシート 外す"
+# 品目の無いレシートの分類を選ぶボタン。ほかの分類も、文で送れば受け取る
+LABEL_CHOICES = (
+    "外食", "食料品", "日用品", "衣服", "医療費", "交通費",
+    "その他趣味・娯楽", "その他交際費", "その他特別な支出",
+)  # fmt: skip
 
 LATER = "いまは読み取れないので、写真だけ保存しました。明日以降に読み取って、結果を知らせます。"
 GAVE_UP = (
@@ -106,7 +114,7 @@ async def _apply(session: AsyncSession, receipt: Receipt, raw: ReadReceipt, toda
     old = await mark_duplicate(session, receipt)
     await session.commit()
 
-    notes = []
+    notes = [note] if (note := await match_note(session, receipt)) else []
     if learned.is_store_changed:
         notes.append("前に直した店名を使いました。")
     if learned.positions:
@@ -128,12 +136,18 @@ def with_retake_question(shown: Reply, receipt: Receipt, old: Receipt | None) ->
     return Reply(f"{shown.text}\n\n{asked.text}", asked.quick_replies)
 
 
+def label_buttons(receipt: Receipt) -> tuple[str, ...]:
+    return tuple(f"{LABEL} {receipt.id} {word}" for word in LABEL_CHOICES)
+
+
 def show_receipt(
     receipt: Receipt, read: ReadReceipt, found: tuple[str, ...], title: str, notes: Sequence[str] = ()
 ) -> Reply:
     """中身と、確かめが必要な理由。found は problems() の結果。"""
     lines = [title, "", show(read), *notes, ""]
-    if found:
+    if found == (NO_ITEMS,):
+        lines += [f"{NO_ITEMS}。", "下のボタンから、分類を 1 つ選んでください。"]
+    elif found:
         lines += [
             "確かめが必要なため、内訳には使いません。",
             *(f"・{p}" for p in found),
@@ -144,6 +158,8 @@ def show_receipt(
     buttons = [f"{FIX} {receipt.id}"]
     if not problems(replace(read, is_cut_off=False), receipt.last_read_on):
         buttons.insert(0, f"{RIGHT} {receipt.id}")
+    if needs_label(read):
+        buttons = [*label_buttons(receipt), *buttons]
     return Reply("\n".join(lines), tuple(buttons))
 
 
