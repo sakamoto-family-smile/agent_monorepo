@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import typer
 
+from ..analytics.build import last_success as analytics_last_success
 from ..common.db import make_engine
 from ..common.healthcheck import make_pinger
 from ..common.http import make_client
@@ -80,6 +81,7 @@ def build_pipeline() -> NotifyPipeline:
             timedelta(hours=settings.host_inventory_max_age_hours),
             timedelta(hours=settings.hostcheck_max_age_hours),
             timedelta(minutes=settings.remediation_mirror_interval_minutes),
+            timedelta(minutes=settings.analytics_interval_minutes),
             load_news_config(settings.news_path)
             if settings.news_daily_enabled or settings.news_weekly_enabled else None,
             settings.news_daily_limit,
@@ -88,6 +90,7 @@ def build_pipeline() -> NotifyPipeline:
         paths.sbom_hosts_dir,
         paths.llm_dir / "state",
         readonly("remediation"),  # type: ignore[arg-type]
+        lambda: analytics_last_success(paths),
     )
 
 

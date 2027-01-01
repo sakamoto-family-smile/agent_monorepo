@@ -11,6 +11,7 @@
 - containers:unscanned: イメージを調べられなかったコンテナがある
 - containers:unregistered: services.yaml に無いコンテナが動いている
 - host:<host_id>: 開発 PC のツール一覧 (launchd の make detection-host) が HOST_INVENTORY_MAX_AGE_HOURS より古い
+- analytics:build: 分析 DB (security.duckdb) の最終成功が更新間隔の STALE_FACTOR 倍より古い
 - remediation:mirror: origin/main の写し (detection が照合する) の最終更新が更新間隔の STALE_FACTOR 倍より古い
 
 どれも各サービスの DB・ファイルを読み取り専用で見るだけ。状態が変わったときの通知は pipeline が行う。
@@ -222,6 +223,12 @@ def host_checks(hosts_dir: Path, max_age: timedelta, now: datetime) -> list[Chec
         out.append(Check(key, now - generated <= max_age,
                          f"ツール一覧の作成 {hours:.0f} 時間前 (launchd の make detection-host)"))
     return out
+
+
+def analytics_checks(last: datetime | None, interval: timedelta, now: datetime) -> list[Check]:
+    """分析 DB の新しさ。失敗しても古い DB が残って使え続けるので、止まったことに気づきにくい。"""
+    ok = last is not None and now - last < interval * STALE_FACTOR
+    return [Check("analytics:build", ok, f"分析 DB の更新: {_age(now, last)}")]
 
 
 def remediation_checks(engine: Engine | None, mirror_interval: timedelta, now: datetime) -> list[Check]:

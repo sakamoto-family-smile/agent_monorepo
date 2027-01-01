@@ -596,6 +596,7 @@ detection.db・intel.db は読み取り専用で開き、自分の notify.db に
 | `sbom:<service>` | Cloud Run のイメージの SBOM が `IMAGE_SBOM_MAX_AGE_DAYS` (7 日) より古い |
 | `host:<host_id>` | 開発 PC のツール一覧が `HOST_INVENTORY_MAX_AGE_HOURS` (48 時間) より古い (launchd が止まっている・PC を使っていない) |
 | `remediation:mirror` | origin/main の写し (照合の対象) の最終更新が更新間隔の 3 倍より古い (30 分) |
+| `analytics:build` | 分析 DB (`data/security.duckdb`) の更新の最終成功が `ANALYTICS_INTERVAL_MINUTES` の 3 倍より古い (3 時間) |
 
 送った通知は `notifications.dedupe_key` で記録し、LINE には `X-Line-Retry-Key` を付けるので、途中で落ちても二重に送らない。
 送り先が未設定なら送らずに `skipped` として記録し、処理は進める。Issues は 1 回の同期で最大 40 件まで変更する (残りは次回)。
