@@ -9,6 +9,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from services.receipts.categories import DETAILS
 
 MAX_PERIOD_DAYS = 366 * 10
 MAX_ROWS = 30
@@ -100,6 +101,24 @@ class SearchParams(PeriodParams, Filters):
         default="date_desc", description="amount_desc=金額の大きい順、date_desc=新しい順"
     )
     limit: int = Field(default=10, ge=1, le=MAX_ROWS, description="返す明細の件数")
+
+
+class ItemParams(PeriodParams):
+    item_keywords: list[Name] = Field(
+        default=[],
+        max_length=20,
+        description="品名の一部。レシートの品名は略したカタカナが多いので、表記ゆれや略し方も並べる。"
+        "どれかに当たるもの。空ならすべて",
+    )
+    details: list[Literal[DETAILS]] = Field(
+        default=[], description="品目の細かい分け方。どれかに当たるもの。空ならすべて"
+    )
+    categories: list[Name] = Field(default=[], max_length=20, description="大項目の名前 (食料品などの中項目は不可)。空ならすべて")
+    store_keywords: list[Name] = Field(default=[], max_length=10, description="店名の一部。空ならすべて")
+    group_by: Literal["detail", "item", "category", "store", "month"] = Field(
+        default="detail", description="内訳のまとめ方。detail=細かい分け方、item=品名、category=大項目、store=店、month=月"
+    )
+    top_n: int = Field(default=10, ge=1, le=MAX_ROWS, description="内訳の件数")
 
 
 class AnomalyParams(ToolParams):

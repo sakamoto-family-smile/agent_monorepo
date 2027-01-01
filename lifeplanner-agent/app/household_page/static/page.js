@@ -69,10 +69,33 @@ function drawBalance({ months, complete }) {
       h('td', { class: 'n' }, signed(income - expense).slice(0, -1)))));
 }
 
-function drawSpending({ categories, large, complete }) {
+const receiptRows = (title, note, rows) => (rows.length ? [
+  h('h3', {}, title), h('p', { class: 'sub' }, note),
+  h('table', {}, ...rows.map((r) => h('tr', {},
+    h('td', { class: 'day' }, r.date ? md(r.date) : '—'),
+    h('td', {}, r.store, h('span', { class: 'muted' }, `${r.id} 番`)),
+    h('td', { class: 'n' }, r.yen === null ? '—' : `${yen(r.yen)}円`)))),
+] : []);
+
+function drawItems({ items }, { check, missing, waiting }) {
+  $('itemsec').hidden = !(items || check.length || missing.length || waiting);
+  const notes = items ? [`支出のうち、レシートとつながっているのは ${items.percent}% です。レシートのある買い物だけの額です。`] : ['この期間のレシートはありません。'];
+  if (items?.loose) notes.push(`明細とまだつながっていない ${yen(items.loose)}円 を含みます。`);
+  if (waiting) notes.push(`明細を待っているレシートが ${waiting} 枚あります。`);
+  $('itemsub').textContent = notes.join('');
+  const labels = items?.labels ?? [];
+  put('items', ...labels.map(([name, amount]) => h('div', { class: 'item' },
+    h('div', { class: 'row' }, h('span', {}, name), h('b', {}, `${yen(amount)}円`)),
+    h('div', { class: 'bar', style: { width: `${(amount / labels[0][1]) * 100}%` } }))));
+  put('todo',
+    ...receiptRows('確かめが必要なレシート', 'LINE で「レシート 未確認」と送ると直せます。直すまで内訳には入りません。', check),
+    ...receiptRows('明細が見つからないレシート', '45 日たっても明細がないものです (現金など)。支出の合計には入っていません。', missing));
+}
+
+function drawSpending({ categories, large, complete, items }) {
   const total = categories.reduce((sum, c) => sum + c.yen, 0);
   $('catsub').textContent = total
-    ? `支出 ${yen(total)}円。押すと内訳が開きます。${complete ? '' : PARTIAL}`
+    ? `支出 ${yen(total)}円。押すと内訳が開きます。${items?.linked ? 'レシートのある買い物は品目で分けているので、マネーフォワードの分類別とは少し違います。' : ''}${complete ? '' : PARTIAL}`
     : 'この期間の支出の明細はありません';
   put('cats', ...categories.map((c) => h('details', { class: 'cat' },
     h('summary', {},
@@ -90,7 +113,7 @@ function drawSpending({ categories, large, complete }) {
     h('td', { class: 'n' }, h('b', {}, `${yen(x.yen)}円`)))));
 }
 
-function start({ periods }) {
+function start({ periods, receipts }) {
   if (!Object.keys(periods).length) {
     $('message').textContent = 'まだ明細がありません。マネーフォワードの CSV を取り込むと、ここに出ます。';
     return;
@@ -106,6 +129,7 @@ function start({ periods }) {
     drawReasons(view);
     drawBalance(view);
     drawSpending(view);
+    drawItems(view, receipts);
   };
   for (const b of buttons) {
     b.onclick = () => {

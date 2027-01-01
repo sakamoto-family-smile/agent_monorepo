@@ -236,7 +236,7 @@ async def test_broken_json_is_rejected(ctx):
 
 def test_schemas_are_openai_functions_without_household():
     schemas = tool_schemas(can_record=True)
-    assert len(schemas) == 10
+    assert len(schemas) == 11
     names = {s["function"]["name"] for s in tool_schemas(can_record=False)}
     assert "record_answer" not in names
     assert "household" not in json.dumps(schemas)
