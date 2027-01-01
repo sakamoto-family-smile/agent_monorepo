@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from services.auth import get_household_id
 from services.database import get_session_dep
 from services.import_service import MAX_CSV_BYTES, import_csv
+from services.receipts.statement import after_import
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api", tags=["upload"])
@@ -67,6 +68,7 @@ async def upload_csv(
         emit_error(error=e, category="validation", user_id=household_id, severity="WARN")
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e
 
+    await after_import(session, household_id)
     parsed = outcome.parsed
     return UploadResponse(
         household_id=household_id,

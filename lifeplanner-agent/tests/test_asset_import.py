@@ -22,7 +22,7 @@ def asset_csv(*rows: str, header: str = HEADER, encoding: str = "cp932") -> byte
 
 
 async def _receive(session, raw: bytes) -> str:  # noqa: F811
-    return await receive_csv(session, HH, raw, file_name="資産推移.csv", source="line")
+    return (await receive_csv(session, HH, raw, file_name="資産推移.csv", source="line")).text
 
 
 @pytest.mark.parametrize("encoding", ["cp932", "utf-8", "utf-8-sig"])

@@ -59,7 +59,7 @@ async def _import_file(path: Path, size: int) -> None:
         if size > MAX_CSV_BYTES:
             raise ValueError("ファイルが大きすぎます (5MB まで)")
         async with database.session_scope() as session:
-            text = await receive_csv(
+            reply = await receive_csv(
                 session,
                 config.settings.line_household_id,
                 path.read_bytes(),
@@ -72,7 +72,7 @@ async def _import_file(path: Path, size: int) -> None:
         await push_to_household(f"inbox の CSV を取り込めませんでした: {e}")
         return
     path.unlink()
-    await push_to_household(text)
+    await push_to_household(reply.text, reply.quick_replies)
 
 
 @dataclass

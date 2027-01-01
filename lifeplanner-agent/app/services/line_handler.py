@@ -17,7 +17,7 @@ from models.db import LineUserLink
 from repositories.scenario import get_scenario_for_household, list_scenarios
 from services.analyst.gateway import get_analyst_llm
 from services.anomalies import detect_anomalies
-from services.csv_intake import receive_csv
+from services.csv_intake import receive_csv, with_receipts
 from services.import_service import MAX_CSV_BYTES, confirm_held
 from services.import_text import format_outcome, is_confirm_text
 from services.line_access import ensure_shared_link
@@ -45,6 +45,7 @@ from services.llm_client import LLMClient
 from services.networth import compute_networth
 from services.receipts.answers import answer_text, fix_text, parse_answer
 from services.receipts.intake import receive_photo
+from services.receipts.reading import Reply
 from services.summary import compute_summary
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -87,7 +88,9 @@ RECEIPT_HELP = (
     "■ レシート\n"
     "レシートの写真を送ると、品目を読み取って保存します (1 枚ずつ、全体が写るように)\n"
     "レシート 直す — 直前に送った 1 枚の、読み違いや分類を直す\n"
-    "レシート 取り消し — 直前に送った 1 枚を消す"
+    "レシート 取り消し — 直前に送った 1 枚を消す\n"
+    "レシート 未確認 — 読み取りを確かめていないものを順に見る\n"
+    "レシート 明細 — 家計簿の明細とつながっていないものを見る"
 )
 
 UNKNOWN_COMMAND_HINT = (
@@ -535,7 +538,7 @@ async def _handle_file(event: LineFileEvent, deps: HandlerDeps) -> None:
     content = await deps.line_client.get_message_content(message_id=event.message_id)
 
     try:
-        text = await receive_csv(
+        reply = await receive_csv(
             deps.session,
             link.household_id,
             content,
@@ -543,8 +546,10 @@ async def _handle_file(event: LineFileEvent, deps: HandlerDeps) -> None:
             source="line",
         )
     except ValueError as e:
-        text = f"CSV の解析に失敗しました: {e}"
-    await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
+        reply = Reply(f"CSV の解析に失敗しました: {e}")
+    await deps.line_client.reply_text(
+        reply_token=event.reply_token, text=reply.text, quick_replies=reply.quick_replies
+    )
 
 
 async def _handle_image(event: LineImageEvent, deps: HandlerDeps) -> None:
@@ -561,7 +566,12 @@ async def _confirm_import(event: LineTextEvent, link: LineUserLink, deps: Handle
     """保留している取り込みを反映する (「取り込み 確定」)。"""
     try:
         outcome = await confirm_held(deps.session, link.household_id)
-        text = format_outcome(outcome) if outcome else "確定待ちの取り込みはありません。"
+        if outcome is None:
+            reply = Reply("確定待ちの取り込みはありません。")
+        else:
+            reply = await with_receipts(deps.session, link.household_id, format_outcome(outcome))
     except ValueError as e:
-        text = f"取り込みを確定できませんでした: {e}"
-    await deps.line_client.reply_text(reply_token=event.reply_token, text=text)
+        reply = Reply(f"取り込みを確定できませんでした: {e}")
+    await deps.line_client.reply_text(
+        reply_token=event.reply_token, text=reply.text, quick_replies=reply.quick_replies
+    )

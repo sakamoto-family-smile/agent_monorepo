@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import date, datetime
+from itertools import batched
 
-from models.db import Receipt, ReceiptItem
-from sqlalchemy import delete, func, select, update
+from models.db import Receipt, ReceiptItem, Transaction
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+# SQLite の 1 文あたりの変数の上限に当たらない数
+_CHUNK = 500
 
 
 async def add_receipt(session: AsyncSession, receipt: Receipt) -> bool:
@@ -157,6 +162,47 @@ async def unread_receipts(session: AsyncSession, household_id: str, line_user_id
             )
         )
     )
+
+
+async def receipts_to_match(session: AsyncSession, household_id: str) -> list[Receipt]:
+    """明細につながっているか、これからつなげるもの。古い順。"""
+    return list(
+        await session.scalars(
+            select(Receipt)
+            .where(
+                Receipt.household_id == household_id,
+                or_(Receipt.status == "ok", Receipt.transaction_source_id.is_not(None)),
+            )
+            .order_by(Receipt.id)
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
+async def transactions_for_receipts(
+    session: AsyncSession,
+    household_id: str,
+    *,
+    source_ids: Collection[str],
+    amounts: Collection[int],
+    start: date | None,
+) -> list[Transaction]:
+    """つながっている明細 (取り消し済みも) と、金額が同じ start 以後の支出。"""
+    wanted = [Transaction.source_id.in_(ids) for ids in batched(source_ids, _CHUNK)]
+    if start is not None:
+        wanted += [
+            and_(Transaction.date >= start, Transaction.amount.in_([-a for a in part]))
+            for part in batched(amounts, _CHUNK)
+        ]
+    found: dict[int, Transaction] = {}
+    for condition in wanted:
+        rows = await session.scalars(
+            select(Transaction)
+            .where(Transaction.household_id == household_id, condition)
+            .execution_options(populate_existing=True)
+        )
+        found |= {row.id: row for row in rows}
+    return list(found.values())
 
 
 async def next_waiting(session: AsyncSession, today: date) -> Receipt | None:

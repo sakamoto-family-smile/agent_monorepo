@@ -157,7 +157,7 @@ async def test_accuracy_counts_confirmed_receipts_only(line, reader):  # noqa: F
     async with database.session_scope() as session:
         assert await accuracy.past(session) == {1: {"金額", "分類", "合計", "支払い"}, 2: set()}
         reader.results = [output(), output(items=[])]
-        assert await accuracy.read_again(session, reader, limit=5) == {2: set(), 1: {"品目の数", "合計", "支払い"}}
+        assert await accuracy.read_again(session, reader, limit=5) == {2: set(), 1: {"品目の数", "品名", "金額", "合計", "支払い"}}
 
 
 async def test_reading_again_ignores_the_order_of_added_items(line, reader):  # noqa: F811

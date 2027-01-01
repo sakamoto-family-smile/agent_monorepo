@@ -17,7 +17,7 @@ from services import database
 from services.receipts import store
 from services.receipts.content import load, renumber, restore
 from services.receipts.learned import apply_learned
-from services.receipts.parse import ReadReceipt
+from services.receipts.parse import WHOLE, ReadReceipt
 from services.receipts.reader import ReadError, ReceiptReader, get_receipt_reader
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,7 +40,12 @@ def mistakes(read: ReadReceipt, truth: ReadReceipt) -> set[str]:
         "品目の数": got.keys() != want.keys(),
         "品名": any(_squeeze(a.name) != _squeeze(b.name) for a, b in pairs),
         "金額": any((a.amount, a.quantity, a.discount) != (b.amount, b.quantity, b.discount) for a, b in pairs),
-        "分類": any((a.category, a.subcategory, a.detail) != (b.category, b.subcategory, b.detail) for a, b in pairs),
+        # 品目の無いものの分類は、読み取らずに人に聞いている
+        "分類": any(
+            (a.category, a.subcategory, a.detail) != (b.category, b.subcategory, b.detail)
+            for a, b in pairs
+            if a.name != WHOLE
+        ),
     }
     return {name for name, is_wrong in checks.items() if is_wrong}
 
