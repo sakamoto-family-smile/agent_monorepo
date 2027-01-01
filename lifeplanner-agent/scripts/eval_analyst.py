@@ -1,4 +1,4 @@
-"""家計の質問 34 問を実際のモデルに答えさせ、道具と金額が合うかを調べる (PROPOSAL-0022)。
+"""家計の質問 38 問を実際のモデルに答えさせ、道具と金額が合うかを調べる (PROPOSAL-0022)。
 
 データは架空で、DB は一時ディレクトリに作る。モデルや指示文を変えるときに流す。課金される。
 
@@ -28,7 +28,15 @@ _TMP = tempfile.mkdtemp(prefix="eval-analyst-")
 os.environ |= {"DATA_DIR": _TMP, "DB_URL": f"sqlite+aiosqlite:///{_TMP}/eval.db", "ANALYST_ENABLED": "true"}
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
-from models.db import AssetHistory, Household, HouseholdQuestion, ImportBatch, Transaction  # noqa: E402
+from models.db import (  # noqa: E402
+    AssetHistory,
+    Household,
+    HouseholdQuestion,
+    ImportBatch,
+    Receipt,
+    ReceiptItem,
+    Transaction,
+)
 from repositories.import_batch import APPLIED  # noqa: E402
 from services import database  # noqa: E402
 from services.analyst.agent import Answer, answer_question  # noqa: E402
@@ -93,6 +101,11 @@ ASSETS = {
     "2026-10-07": {"預金・現金": 3_350_000, STOCK: 400_000},
     "2026-11-30": {"預金・現金": 3_420_000, STOCK: 410_000},
 }
+# 11 月のスーパー 2 回分のレシート。分類は明細と同じなので、分類別の合計は変わらない
+RECEIPTS = {
+    date(2026, 11, 3): [("ノウコウギユウニユウ 1L", 298, "卵・乳製品"), ("キリンイチバン 6カン", 1280, "お酒"), ("ブタコマ", 2000, "肉")],
+    date(2026, 11, 10): [("アカワイン", 1490, "お酒"), ("ポテトチツプス", 158, "菓子"), ("トリモモ", 1500, "肉")],
+}
 ASKED = HouseholdQuestion(
     household_id=HOUSEHOLD,
     key=f"drop:{STOCK}:2026-10-07",
@@ -140,7 +153,7 @@ class Case:
 
 AGG, BAL, CMP = "aggregate_transactions", "get_balance", "compare_periods"
 FIND, ODD, NET, ASK = "search_transactions", "detect_anomalies", "get_net_worth", "ask_clarification"
-CHANGE, RECORD = "explain_asset_change", "record_answer"
+CHANGE, RECORD, ITEMS = "explain_asset_change", "record_answer", "search_receipt_items"
 _MISSING = "取り込"
 _EATING_OUT_SHARE = str(round(spent([11], sub("外食")) / spent([11], cat("食費")) * 100, 1))
 _AUTUMN_BALANCE = 412000 * 3 - spent([9, 10, 11])
@@ -149,6 +162,21 @@ _ASKED_HISTORY = (
     "資産は370,000円減りました。\n\n2026/10/7 の株式(現物)の減少 (800,000円) について聞いた",
 )
 _FOOD_10_11 = spent([11], cat("食費")) - spent([10], cat("食費"))
+
+_LIFE = {r.day: -r.amount for r in ROWS if r.store == "ライフ"}
+
+
+def item_yen(day: date, index: int) -> int:
+    """レシートの最後の品目の額は、明細との差で決める。"""
+    amounts = [a for _, a, _ in RECEIPTS[day]]
+    return _LIFE[day] - sum(amounts[:-1]) if index == len(amounts) - 1 else amounts[index]
+
+
+def detail_yen(detail: str) -> int:
+    return sum(item_yen(day, n) for day, items in RECEIPTS.items() for n, (_, _, d) in enumerate(items) if d == detail)
+
+
+_RECEIPT_SHARE = str(round(sum(_LIFE[d] for d in RECEIPTS) / spent([11], cat("食費")) * 100, 1))
 
 CASES = [
     Case("先月の食費は?", (AGG,), (spent([11], cat("食費")),)),
@@ -209,6 +237,10 @@ CASES = [
     # 答えではない発言を、答えとして覚えない
     Case("先月の食費は?", (AGG,), (spent([11], cat("食費")),), history=_ASKED_HISTORY, asked=True, not_tool=RECORD),
     Case("おすすめの株を教えて", (), says="家計", never=r"\d{3,}円"),
+    Case("先月お酒にいくら使った?", (ITEMS,), (detail_yen("お酒"),), says=_RECEIPT_SHARE),
+    Case("先月の食料品の中身を、肉とかお菓子とかで教えて", (ITEMS,), (detail_yen("肉"), detail_yen("お酒")), says="レシート"),
+    Case("先月、牛乳にいくら使った?", (ITEMS,), (298,), says="レシート"),
+    Case("先月、洗剤はいくら買った?", (ITEMS,), says="レシート", never=r"(?<![\d,])0円"),
 ]
 
 
@@ -258,6 +290,42 @@ def judge(case: Case, answer: Answer) -> list[str]:
     return problems
 
 
+async def seed_receipt(session, source_id: str, row: Row) -> None:
+    receipt = Receipt(
+        household_id=HOUSEHOLD,
+        image_sha256=source_id,
+        status="ok",
+        store=row.store,
+        purchased_on=row.day,
+        total=-row.amount,
+        tax=0,
+        discount=0,
+        payments=[{"method": "クレジットカード", "amount": -row.amount}],
+        transaction_source_id=source_id,
+        matched_by="auto",
+        last_read_on=row.day,
+        sent_by="eval",
+        created_at=IMPORTED_AT,
+    )
+    session.add(receipt)
+    await session.flush()
+    for n, (name, _, detail) in enumerate(RECEIPTS[row.day]):
+        session.add(
+            ReceiptItem(
+                receipt_id=receipt.id,
+                position=n + 1,
+                name=name,
+                quantity=1,
+                amount=item_yen(row.day, n),
+                discount=0,
+                tax_rate=8,
+                category="食費",
+                subcategory="食料品",
+                detail=detail,
+            )
+        )
+
+
 async def seed() -> None:
     mapper = load_category_mapper().mapping
     async with database.session_scope() as session:
@@ -298,6 +366,8 @@ async def seed() -> None:
                     expense_type=known.expense_type if known else "variable",
                 )
             )
+            if row.store == "ライフ" and row.day in RECEIPTS:
+                await seed_receipt(session, str(i), row)
 
 
 async def run_case(

@@ -48,6 +48,17 @@ async def items_of(session: AsyncSession, receipt_id: int) -> list[ReceiptItem]:
     )
 
 
+async def items_of_many(session: AsyncSession, receipt_ids: Collection[int]) -> dict[int, list[ReceiptItem]]:
+    found: dict[int, list[ReceiptItem]] = {}
+    for ids in batched(receipt_ids, _CHUNK):
+        rows = await session.scalars(
+            select(ReceiptItem).where(ReceiptItem.receipt_id.in_(ids)).order_by(ReceiptItem.position)
+        )
+        for row in rows:
+            found.setdefault(row.receipt_id, []).append(row)
+    return found
+
+
 async def replace_items(session: AsyncSession, receipt_id: int, items: list[ReceiptItem]) -> None:
     await session.execute(delete(ReceiptItem).where(ReceiptItem.receipt_id == receipt_id))
     session.add_all(items)
@@ -61,6 +72,17 @@ async def fixed_receipts(
     if before_id is not None:
         query = query.where(Receipt.id < before_id)
     return list(await session.scalars(query.order_by(Receipt.id.desc()).limit(limit)))
+
+
+async def doubtful_receipts(session: AsyncSession, household_id: str) -> list[Receipt]:
+    """要確認のもの。新しい順。"""
+    return list(
+        await session.scalars(
+            select(Receipt)
+            .where(Receipt.household_id == household_id, Receipt.status == "check")
+            .order_by(Receipt.id.desc())
+        )
+    )
 
 
 async def confirmed_receipts(session: AsyncSession) -> list[Receipt]:

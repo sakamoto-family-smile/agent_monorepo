@@ -17,7 +17,7 @@ from models.db import HouseholdQuestion
 from pydantic import ValidationError
 from repositories.asset_history import load_history
 from repositories.household_question import save_answer
-from services.analyst import asset_change, tables
+from services.analyst import asset_change, receipt_items, tables
 from services.analyst.coverage import Coverage, ImportedDays, Span
 from services.analyst.grounding import extract_claims, find_contacts
 from services.analyst.params import (
@@ -26,6 +26,7 @@ from services.analyst.params import (
     ClarifyParams,
     CompareParams,
     Filters,
+    ItemParams,
     NetWorthParams,
     NoParams,
     PeriodParams,
@@ -38,6 +39,7 @@ from services.analyst.records import (
     WEEKDAYS,
     Record,
     category_counts,
+    count,
     fetch_records,
     group,
     total,
@@ -46,6 +48,7 @@ from services.anomalies import detect_anomalies
 from services.category_mapper import load_category_mapper
 from services.import_text import is_confirm_text
 from services.networth import compute_networth
+from services.receipts.breakdown import load_lines
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _KIND_NAMES = {"expense": "支出", "income": "収入", "any": "収入と支出"}
@@ -106,6 +109,14 @@ def _describe(span: Span, kind: str = "", filters: Filters | None = None) -> str
             _EXPENSE_TYPE_NAMES.get(filters.expense_type, ""),
         ]
     return "、".join(p for p in parts if p)
+
+
+def _receipt_condition(filters: Filters, group_by: str, records: list[Record]) -> str:
+    """ME の画面の分類別と数字がずれるので、品目で分けたことを答えの末尾に出す。"""
+    if not (filters.categories or filters.subcategories or group_by in ("category", "subcategory")):
+        return ""
+    found = count(r for r in records if r.has_receipt)
+    return f"、うち {found}件はレシートの品目で分類" if found else ""
 
 
 async def _check_categories(ctx: ToolContext, filters: Filters) -> None:
@@ -182,7 +193,7 @@ def _group_row(name: str, records: list[Record], whole: int) -> dict[str, Any]:
         "name": name,
         "amount_yen": amount,
         "share_percent": _percent(amount, whole),
-        "transaction_count": len(records),
+        "transaction_count": count(records),
     }
 
 
@@ -218,9 +229,10 @@ async def _aggregate(ctx: ToolContext, params: AggregateParams) -> ToolResult:
         data["note"] = _NOT_IMPORTED_NOTE
         return ToolResult("aggregate_transactions", data, condition, tables.not_imported(condition))
     records = await fetch_records(ctx.session, ctx.household_id, span, params, params.kind)
-    data |= {"total_yen": total(records), "transaction_count": len(records)}
+    condition += _receipt_condition(params, params.group_by, records)
+    data |= {"condition": condition, "total_yen": total(records), "transaction_count": count(records)}
     if records:
-        data["average_per_transaction_yen"] = round(total(records) / len(records))
+        data["average_per_transaction_yen"] = round(total(records) / count(records))
         data |= _monthly_average(ctx, span, records)
         data |= _breakdown(ctx, span, params, records)
     else:
@@ -253,7 +265,7 @@ async def _balance(ctx: ToolContext, params: PeriodParams) -> ToolResult:
     if coverage.status == "none":
         data["note"] = _NOT_IMPORTED_NOTE
         return ToolResult("get_balance", data, condition, tables.not_imported(condition))
-    records = await fetch_records(ctx.session, ctx.household_id, span, Filters(), "any")
+    records = await fetch_records(ctx.session, ctx.household_id, span, Filters(), "any", split=False)
     by_month = group(records, "month")
     months = []
     for month in _months(span):
@@ -320,10 +332,12 @@ async def _compare(ctx: ToolContext, params: CompareParams) -> ToolResult:
         return ToolResult("compare_periods", data, condition, tables.not_imported("、".join(empty)))
     records_a = await fetch_records(ctx.session, ctx.household_id, a, params, params.kind)
     records_b = await fetch_records(ctx.session, ctx.household_id, b, params, params.kind)
+    condition += _receipt_condition(params, params.group_by, records_a + records_b)
+    data["condition"] = condition
     total_a, total_b = total(records_a), total(records_b)
     data |= _change(total_a, total_b)
     data["a_to_b_ratio"] = round(total_a / total_b, 2) if total_b else None
-    data |= {"a_transaction_count": len(records_a), "b_transaction_count": len(records_b)}
+    data |= {"a_transaction_count": count(records_a), "b_transaction_count": count(records_b)}
     data["groups"] = _compare_groups(records_a, records_b, params)
     return ToolResult("compare_periods", data, condition, tables.compare(data))
 
@@ -358,11 +372,15 @@ async def _search(ctx: ToolContext, params: SearchParams) -> ToolResult:
     if coverage.status == "none":
         data["note"] = _NOT_IMPORTED_NOTE
         return ToolResult("search_transactions", data, condition, tables.not_imported(condition))
+    # 分類で絞らないときは、買い物 1 件を 1 行で見せる
+    split = bool(params.categories or params.subcategories)
     records = [
         r
-        for r in await fetch_records(ctx.session, ctx.household_id, span, params, params.kind)
-        if abs(r.yen) >= params.min_yen and (not params.max_yen or abs(r.yen) <= params.max_yen)
+        for r in await fetch_records(ctx.session, ctx.household_id, span, params, params.kind, split=split)
+        if r.size >= params.min_yen and (not params.max_yen or r.size <= params.max_yen)
     ]
+    condition += _receipt_condition(params, "", records)
+    data["condition"] = condition
     ordered = sorted(records, key=lambda r: r.day, reverse=True)
     if params.order_by == "amount_desc":
         ordered = sorted(ordered, key=lambda r: abs(r.yen), reverse=True)
@@ -371,7 +389,7 @@ async def _search(ctx: ToolContext, params: SearchParams) -> ToolResult:
         data["expense_total_yen"] = total(r for r in records if r.yen < 0)
     if params.kind != "expense":
         data["income_total_yen"] = total(r for r in records if r.yen > 0)
-    data |= {"transaction_count": len(records), "shown_count": len(shown)}
+    data |= {"transaction_count": count(records), "shown_count": count(shown)}
     data["transactions"] = [_transaction_row(r) for r in shown]
     if not records:
         data["note"] = _NO_MATCH_NOTE
@@ -379,7 +397,11 @@ async def _search(ctx: ToolContext, params: SearchParams) -> ToolResult:
 
 
 def _transaction_row(record: Record) -> dict[str, Any]:
-    return {
+    part = {
+        "note": "amount_yen は、買い物の合計 purchase_total_yen のうち、この分類の品目の分",
+        "purchase_total_yen": record.size,
+    }
+    return (part if record.has_receipt else {}) | {
         "date": record.day.isoformat(),
         "store": record.store,
         "kind": "支出" if record.yen < 0 else "収入",
@@ -387,6 +409,35 @@ def _transaction_row(record: Record) -> dict[str, Any]:
         "category": record.category,
         "subcategory": record.subcategory,
     }
+
+
+# ---------------------------------------------------------------------------
+# search_receipt_items
+# ---------------------------------------------------------------------------
+
+
+async def _receipt_items(ctx: ToolContext, params: ItemParams) -> ToolResult:
+    name = "search_receipt_items"
+    await _check_categories(ctx, Filters(categories=params.categories))
+    span = Span(params.start_date, params.end_date)
+    found = receipt_items.find(await load_lines(ctx.session, ctx.household_id), params)
+    scope = receipt_items.scope(found, params)
+    share = receipt_items.share(await fetch_records(ctx.session, ctx.household_id, span, scope, "expense"))
+    words = [*params.item_keywords, *params.details, *params.categories]
+    condition = "、".join([str(span), "レシートの品目", *(["/".join(words)] if words else [])])
+    if params.store_keywords:
+        condition += "、店名に " + "/".join(params.store_keywords)
+    data: dict[str, Any] = {"coverage": _coverage_data(ctx.imported.coverage(span))}
+    if share is not None:
+        what = f"{'・'.join(scope.categories)}の支出" if scope.categories else "支出"
+        condition += f" (レシートがあるのは、{what}の {share}%)"
+        data["receipt_share"] = {"of": what, "receipt_share_percent": share}
+    data["condition"] = condition
+    if not found:
+        data["note"] = receipt_items.NO_ITEMS_NOTE
+        return ToolResult(name, data, condition, f"{condition}\nレシートでは見つかりませんでした。")
+    data |= receipt_items.summarize(found, params)
+    return ToolResult(name, data, condition, tables.receipt_items(data))
 
 
 # ---------------------------------------------------------------------------
@@ -547,6 +598,12 @@ _TOOLS: dict[str, _Tool] = {
     ),
     "search_transactions": _Tool(
         "明細を店名・分類・金額で探す。大きな買い物や、特定の店の利用を調べるときに使う", SearchParams, _search
+    ),
+    "search_receipt_items": _Tool(
+        "レシートの写真から読んだ品目を、品名や細かい分け方 (肉・魚・お酒・菓子など) で探して合計する。"
+        "明細の分類より細かいことを聞かれたときに使う",
+        ItemParams,
+        _receipt_items,
     ),
     "detect_anomalies": _Tool("その月に、いつもより大きく増えた分類を探す", AnomalyParams, _anomalies),
     "get_net_worth": _Tool("ある日の資産の合計と種類ごとの残高、負債、純資産を出す", NetWorthParams, _net_worth),

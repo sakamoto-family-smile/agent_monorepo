@@ -57,3 +57,10 @@ svg .unknown-mark { fill: var(--note-ink); font-weight: 700; }
 .cat dl { margin: 0 0 12px 20px; font-size: 13px; color: var(--ink2); }
 .cat dl div { display: flex; justify-content: space-between; padding: 3px 0; }
 .cat dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* レシートの品目 */
+#items { columns: 2 280px; column-gap: 32px; }
+.item { break-inside: avoid; padding: 7px 0; font-size: 14px; }
+.item .row { display: flex; justify-content: space-between; gap: 10px; }
+.item b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#todo h3 { font-size: 15px; margin: 22px 0 2px; }

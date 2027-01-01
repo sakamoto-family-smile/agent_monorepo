@@ -69,6 +69,14 @@ def search(data: dict[str, Any]) -> str:
     return "\n".join(lines + _partial_note(data))
 
 
+def receipt_items(data: dict[str, Any]) -> str:
+    lines = [data["condition"], f"合計 {data['total_yen']:,}円 ({data['item_count']}品)"]
+    lines += [f"・{r['name']} {r['amount_yen']:,}円" for r in data["groups"][:_MAX_LINES]]
+    if "not_in_statement_yen" in data:
+        lines.append(f"※うち {data['not_in_statement_yen']:,}円 は、明細とまだつながっていない分です。")
+    return "\n".join(lines + _partial_note(data))
+
+
 def anomalies(data: dict[str, Any]) -> str:
     rows = data["unusually_high"]
     if not rows:

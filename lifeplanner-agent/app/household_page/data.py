@@ -9,18 +9,24 @@ from urllib.parse import quote
 
 import config
 from household_page.recurring import Recurring
+from models.db import Receipt
 from repositories.asset_history import History
 from repositories.household_question import list_questions
+from repositories.receipt import doubtful_receipts
 from services import database
 from services.analyst.asset_change import AssetChange, analyze, load_movements, not_balance_sources
 from services.analyst.coverage import JST, ImportedDays, Span, load_imported_days
 from services.analyst.questions import DROP, Movement, Question
+from services.receipts.breakdown import Line, Splits, load_lines, split_by_category
+from services.receipts.matching import is_missing, load_board
 from sqlalchemy.ext.asyncio import AsyncSession
 
 PERIODS = (3, 6, 12)  # か月
 _MAX_POINTS = 60  # 折れ線の点の数の目安
 _MAX_LARGE = 8
 _MAX_UNCLEAR = 3
+_MAX_LABELS = 15
+_MAX_RECEIPTS = 20
 
 
 async def load() -> dict[str, Any]:
@@ -37,12 +43,13 @@ async def build(session: AsyncSession, household_id: str, today: date) -> dict[s
     not_balance = not_balance_sources(await list_questions(session, household_id))
     movements = [m for m in await load_movements(session, household_id) if m.source_id not in not_balance]
     recurring = Recurring(movements)
+    lines = await load_lines(session, household_id)
     periods = {}
     for months in PERIODS:
         span = Span(_first_day(end, months), end)
         change = await analyze(session, household_id, imported, span.start, span.end)
-        periods[str(months)] = _view(change, span, imported, movements, recurring)
-    return {"periods": periods}
+        periods[str(months)] = _view(change, span, imported, movements, recurring, lines)
+    return {"periods": periods, "receipts": await _receipts(session, household_id, today)}
 
 
 def _first_day(end: date, months: int) -> date:
@@ -57,6 +64,7 @@ def _view(
     imported: ImportedDays,
     movements: list[Movement],
     recurring: Recurring,
+    lines: list[Line],
 ) -> dict[str, Any]:
     span = change.span if change else asked
     counted = change.counted if change else [m for m in movements if span.start <= m.day <= span.end]
@@ -67,7 +75,8 @@ def _view(
         "complete": imported.coverage(span).status == "complete",
         "assets": _assets(change) if change else None,
         "months": _months(span, counted),
-        "categories": _categories(spent),
+        "categories": _categories(spent, split_by_category(lines)),
+        "items": _items(spent, [x for x in lines if span.start <= x.day <= span.end]),
         "large": _large(spent, recurring),
     }
 
@@ -153,12 +162,53 @@ def _months(span: Span, counted: list[Movement] | tuple[Movement, ...]) -> list[
     return [{"month": n, "income": income[n], "expense": expense[n]} for n in names]
 
 
-def _categories(spent: list[Movement]) -> list[dict[str, Any]]:
+def _categories(spent: list[Movement], splits: Splits) -> list[dict[str, Any]]:
+    """レシートとつながった明細は、品目の分類に分けて足す。"""
     totals: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for m in spent:
-        totals[m.category][m.subcategory] -= m.yen
+        for (category, subcategory), yen in (splits.get(m.source_id) or {(m.category, m.subcategory): -m.yen}).items():
+            totals[category][subcategory] += yen
     rows = [{"name": name, "yen": subs.total(), "subs": subs.most_common()} for name, subs in totals.items()]
     return sorted(rows, key=lambda r: r["yen"], reverse=True)
+
+
+def _items(spent: list[Movement], lines: list[Line]) -> dict[str, Any] | None:
+    """レシートの品目の、いちばん細かい分類ごとの額。1 つも無ければ空。"""
+    if not lines:
+        return None
+    totals: Counter[str] = Counter()
+    for line in lines:
+        totals[line.label] += line.yen
+    linked = {line.source_id for line in lines}
+    whole = -sum(m.yen for m in spent)
+    covered = -sum(m.yen for m in spent if m.source_id in linked)
+    return {
+        "labels": totals.most_common(_MAX_LABELS),
+        "total": totals.total(),
+        "percent": round(covered / whole * 100, 1) if whole else 0,
+        "linked": len(linked - {None}),
+        "loose": sum(line.yen for line in lines if line.source_id is None),
+    }
+
+
+async def _receipts(session: AsyncSession, household_id: str, today: date) -> dict[str, Any]:
+    """人の手が要るレシート。写真は出さない。"""
+    waiting = (await load_board(session, household_id)).waiting()
+    missing = [r for r in waiting if is_missing(r, today)]
+    return {
+        "check": [_receipt(r) for r in (await doubtful_receipts(session, household_id))[:_MAX_RECEIPTS]],
+        "missing": [_receipt(r) for r in missing[-_MAX_RECEIPTS:][::-1]],
+        "waiting": len(waiting) - len(missing),
+    }
+
+
+def _receipt(receipt: Receipt) -> dict[str, Any]:
+    return {
+        "id": receipt.id,
+        "date": receipt.purchased_on.isoformat() if receipt.purchased_on else "",
+        "store": receipt.store or "(店名不明)",
+        "yen": None if receipt.total is None else int(receipt.total),
+    }
 
 
 def _large(spent: list[Movement], recurring: Recurring) -> list[dict[str, Any]]:
