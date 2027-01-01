@@ -3,13 +3,14 @@
     python -m src.detection scan        # 全サービスの lockfile・本番イメージを照合して findings を更新
     python -m src.detection findings    # 未対応の Finding を優先度順に表示 (読み取りのみ)
     python -m src.detection serve       # docker compose 用の常駐 (定期的に scan)
-    python -m src.detection images      # 本番イメージの SBOM を作る (ホストで実行)
+    python -m src.detection running     # 動いているコンテナのイメージの SBOM を作る (ホストで実行。1 時間ごと)
+    python -m src.detection images      # Cloud Run のイメージの SBOM を作る (ホストで実行)
     python -m src.detection host        # 開発 PC のツール一覧を作る (ホストで実行。launchd で 1 日 1 回)
     python -m src.detection exceptions add|list|revoke   # 例外 (誤検知・リスク受容) の管理
 
 書き込みを伴うコマンドは data/.locks/detection.lock を取ってから動く。
-images 以外はホストの macOS からは実行せず、``make detection-*`` (= docker compose run) を使う。
-images は gcloud と docker を使うのでホストで実行する (``make detection-images``)。SQLite には触らない。
+running・images・host 以外はホストの macOS からは実行せず、``make detection-*`` (= docker compose run) を使う。
+running は docker を、images は gcloud と docker を使うのでホストで実行する (``make detection-images``)。SQLite には触らない。
 host もホストのホームディレクトリを読むのでホストで実行する (``make detection-host``)。SQLite には触らない。
 """
 from __future__ import annotations
@@ -31,8 +32,9 @@ from ..common.timeutil import parse_iso, utc_now
 from ..config import settings
 from .exceptions import KINDS, ExceptionStore
 from .host_inventory import collect, default_host_id, write_inventory
-from .images import ImageSbomFetcher
+from .images import RUNNING, ImageSbomFetcher, read_manifest
 from .pipeline import JOB_SCAN, DetectionPipeline
+from .running import RunningSbomCollector, unregistered
 
 app = typer.Typer(add_completion=False, help="A2 内部該当検知")
 exceptions_app = typer.Typer(add_completion=False, help="例外 (誤検知・リスク受容)。次の scan で反映される")
@@ -89,6 +91,20 @@ def findings() -> None:
         typer.echo(f"{f['priority']} {due} {f['service_id']:26} {f['package']}=={f['version']} {fix} "
                    f"[{f['advisory_id']}] {'; '.join(f['reasons'])}")
     typer.echo(f"{len(rows)} open")
+
+
+@app.command()
+def running() -> None:
+    """動いているコンテナのイメージの SBOM を作る (docker を使うのでホストで実行)。照合は次の scan。"""
+    paths = default_paths()
+    services = load_services(Path(settings.services_path))
+    r = RunningSbomCollector(paths.sbom_images_dir, settings.syft_image).collect(services)
+    typer.echo(f"{r.images} images (新規 SBOM {r.generated}, 削除 {r.removed}, 調べられない {len(r.errors)})")
+    for e in r.errors:
+        typer.echo(f"WARN {e['ref']}: {e['reason']}")
+    manifest = read_manifest(paths.sbom_images_dir, RUNNING) or {"images": []}
+    for ref in unregistered([e["ref"] for e in manifest["images"]], services):
+        typer.echo(f"WARN {ref}: services.yaml に登録されていません")
 
 
 @app.command()

@@ -36,6 +36,7 @@ from .channels import GitHubIssues, LineChannel
 from .health import (
     Check,
     brief_checks,
+    container_checks,
     detection_checks,
     extractor_checks,
     feed_checks,
@@ -65,6 +66,7 @@ class NotifySettings:
     sbom_max_age: timedelta
     intel_schedule: dict[str, timedelta]
     host_max_age: timedelta = timedelta(hours=48)
+    container_max_age: timedelta = timedelta(hours=3)
     mirror_interval: timedelta = timedelta(minutes=10)
     news_config: news.NewsConfig | None = None  # None なら重大ニュースを送らない
     news_daily_limit: int = 8
@@ -230,7 +232,8 @@ class NotifyPipeline:
         intel = self._intel()
         return intel_checks(intel, self.cfg.intel_schedule, now) + feed_checks(intel, now) + extractor_checks(
             intel, self.llm_state_dir, now) + brief_checks(intel, now) + detection_checks(
-            self._detection(), self.cfg.scan_interval, self.sbom_dir, self.cfg.sbom_max_age, now) + hosts \
+            self._detection(), self.cfg.scan_interval, self.sbom_dir, self.cfg.sbom_max_age, now) + container_checks(
+            self._detection(), self.sbom_dir, self.cfg.container_max_age, now) + hosts \
             + (remediation_checks(self._remediation(), self.cfg.mirror_interval, now) if self._remediation else [])
 
     def run_health(self) -> None:

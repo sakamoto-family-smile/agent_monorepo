@@ -7,7 +7,9 @@
 - 例外 (exceptions.py) に当たるもの → suppressed。例外の期限切れ・取り消しで open に戻す (reopened)
 変化は detection.db の events (finding.*) に、状態遷移は finding_transitions に残す。
 intel.db は読み取り専用で開き、契約のビューだけを読む。
-本番イメージの SBOM は ``make detection-images`` (images.py) が data/sbom/images/ に置いたものを読む。
+イメージの SBOM は data/sbom/images/ に置かれたものを読む。動いているコンテナは running.py (1 時間ごと)、
+Cloud Run は ``make detection-images`` (images.py) が作る。services.yaml のどのサービスにも当てはまらない
+コンテナは、compose のプロジェクトごとに 1 つのサービス (``container-<プロジェクト>``) として照合する。
 開発 PC のツール一覧は ``make detection-host`` (host_inventory.py) が data/sbom/hosts/ に置いたものを読み、
 1 台を 1 つのサービス (``host-<host_id>``) として照合する。今は入っていない過去の版も、
 悪性パッケージとだけは host_history_days のあいだ照合する (登録が遅れて届くため)。
@@ -41,9 +43,10 @@ from .host_inventory import (
     to_components,
 )
 from .image_sbom import InvalidSbom, parse_image_sbom
-from .images import blob_path, is_digest, read_manifest, repository_of
+from .images import RUNNING, blob_path, is_digest, read_manifest, repository_of
 from .lockfiles import Component, ParsedLockfile, UnsupportedLockfile, parse_lockfile
 from .matcher import Match, Matcher
+from .running import unregistered
 from .triage import PRIORITIES, Triage, due_at, triage
 
 logger = logging.getLogger(__name__)
@@ -58,6 +61,7 @@ EVENT_UPDATED = "finding.updated"
 EVENT_RESOLVED = "finding.resolved"
 EVENT_SUPPRESSED = "finding.suppressed"
 HOST_PREFIX = "host-"
+CONTAINER_PREFIX = "container-"  # services.yaml に無いコンテナ
 KIND_HOST = "host"
 KIND_HOST_HISTORY = "host_history"  # 今は入っていないが、過去に入っていた版 (悪性パッケージとだけ照合)
 
@@ -170,11 +174,12 @@ class DetectionPipeline:
             in_use: list[tuple[str, Component, str]] = []
             exceptions = ExceptionStore(self.engine).active(now)
             with self.engine.begin() as conn:
-                services = self.services + self._host_services(result)
+                running = self._read_running(result)
+                services = self.services + self._unregistered_services(running) + self._host_services(result)
                 self._sync_services(conn, services, now)
                 for svc in services:
                     sources = self._parse_service(svc, result) + self._parse_images(svc, result, now) \
-                        + self._parse_host(conn, svc, result, now)
+                        + self._parse_running(svc, running, result) + self._parse_host(conn, svc, result, now)
                     self._save_sboms(conn, svc, sources, now)
                     comps = _dedupe([(c, lf) for lf in sources for c in lf.components])
                     result.services += 1
@@ -245,6 +250,10 @@ class DetectionPipeline:
             message = f"{svc.id}: 本番イメージの SBOM が古くなっています (make detection-images)"
             logger.warning(message)
             result.warnings.append(message)
+        return self._parse_sboms(svc, entries, result)
+
+    def _parse_sboms(self, svc: Service, entries: list[dict[str, Any]], result: ScanResult) -> list[ParsedLockfile]:
+        sbom_dir = self.paths.sbom_images_dir
         out: dict[str, ParsedLockfile] = {}
         for e in entries:
             digest = str(e.get("digest") or "")
@@ -259,6 +268,44 @@ class DetectionPipeline:
             except InvalidSbom as err:
                 self._warn(result, svc, f"本番イメージの SBOM を読めません ({err})")
         return list(out.values())
+
+    # ── 動いているコンテナ ─────────────────────────────────────────────────
+    def _read_running(self, result: ScanResult) -> dict[str, Any] | None:
+        """running.py のマニフェスト。無い・読めないときは None (コンテナを持つサービスは照合が欠ける)。"""
+        try:
+            manifest = read_manifest(self.paths.sbom_images_dir, RUNNING)
+        except ValueError as e:
+            result.warnings.append(f"動いているコンテナ: {e}")
+            return None
+        if manifest is None:
+            return None
+        return {"images": [e for e in manifest["images"] if isinstance(e, dict) and isinstance(e.get("ref"), str)],
+                "errors": [e for e in manifest.get("errors") or [] if isinstance(e, dict)]}
+
+    def _unregistered_services(self, running: dict[str, Any] | None) -> list[Service]:
+        refs = [str(e.get("ref")) for e in running["images"] + running["errors"]] if running else []
+        projects: dict[str, list[str]] = {}
+        for ref in unregistered(refs, self.services):
+            project, _, name = ref.partition("/")
+            projects.setdefault(name if project == "container" else project, []).append(ref)
+        # 公開しているか分からないので、優先度は下げない (exposure: internal)
+        return [
+            Service.model_construct(
+                id=f"{CONTAINER_PREFIX}{project}", path="", exposure="internal", deployed=True, lockfiles=(), images=(),
+                containers=tuple(refs), local_images=(), auto_remediation=False, kind="service")
+            for project, refs in sorted(projects.items())
+        ]
+
+    def _parse_running(self, svc: Service, running: dict[str, Any] | None, result: ScanResult) -> list[ParsedLockfile]:
+        if not (svc.containers or svc.local_images):
+            return []
+        if running is None:
+            self._warn(result, svc, "動いているコンテナの SBOM がありません (make detection-running)")
+            return []
+        for e in running["errors"]:
+            if svc.owns(str(e.get("ref"))):
+                self._warn(result, svc, f"{e.get('ref')} のイメージを調べられません ({e.get('reason')})")
+        return self._parse_sboms(svc, [e for e in running["images"] if svc.owns(e["ref"])], result)
 
     # ── 開発 PC ───────────────────────────────────────────────────────────
     def _host_services(self, result: ScanResult) -> list[Service]:

@@ -1,4 +1,7 @@
-"""本番イメージの SBOM を作る (ホストで実行: ``make detection-images``)。
+"""Cloud Run のイメージの SBOM を作る (ホストで実行: ``make detection-images``)。
+
+手元で動いているコンテナは running.py が受け持つ。Cloud Run を止めているサービスは
+services.yaml の ``images`` を書かない (再開したら戻す)。
 
 detection コンテナはネットワークを持たないので、イメージの取得と SBOM の生成はここで行い、
 結果を data/sbom/images/ に置く。照合 (scan) はそのファイルを読むだけ。
@@ -30,6 +33,7 @@ from ..common.timeutil import utc_now_iso
 logger = logging.getLogger(__name__)
 
 BLOBS = "blobs"
+RUNNING = "_running"  # 動いているコンテナのマニフェスト (running.py が書く。サービス ID とは重ならない名前)
 COMMAND_TIMEOUT = 900  # 秒。大きなイメージの syft でも収まる長さ
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -72,7 +76,18 @@ def read_manifest(sbom_dir: Path, service_id: str) -> dict[str, Any] | None:
     return data
 
 
-def _write_atomic(path: Path, content: str) -> None:
+def save_sbom(sbom_dir: Path, digest: str, out: str) -> None:
+    """syft の出力を確かめて置く。"""
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"{digest}: syft の出力を読めません ({e})") from e
+    if not isinstance(data, dict) or data.get("bomFormat") != "CycloneDX":
+        raise RuntimeError(f"{digest}: CycloneDX ではありません")
+    write_atomic(blob_path(sbom_dir, digest), out)
+
+
+def write_atomic(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(content, encoding="utf-8")
@@ -147,13 +162,7 @@ class ImageSbomFetcher:
         argv += ["-e", "SYFT_CHECK_FOR_APP_UPDATE=false", self.syft_image,
                  f"registry:{repository}@{digest}", "--platform", "linux/amd64", "-o", "cyclonedx-json", "-q"]
         out = self.run(argv, auth)
-        try:
-            data = json.loads(out)
-        except json.JSONDecodeError as e:
-            raise RuntimeError(f"{repository}@{digest}: syft の出力を読めません ({e})") from e
-        if data.get("bomFormat") != "CycloneDX":
-            raise RuntimeError(f"{repository}@{digest}: CycloneDX ではありません")
-        _write_atomic(blob_path(self.sbom_dir, digest), out)
+        save_sbom(self.sbom_dir, digest, out)
 
     def fetch(self, services: list[Service]) -> FetchResult:
         result = FetchResult()
@@ -168,9 +177,9 @@ class ImageSbomFetcher:
                 result.errors.append(f"{svc.id}: {e}")
                 continue
             manifest = {"service_id": svc.id, "generated_at": utc_now_iso(), "images": entries}
-            _write_atomic(manifest_path(self.sbom_dir, svc.id),
-                          json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-        result.removed = self._prune()
+            write_atomic(manifest_path(self.sbom_dir, svc.id),
+                         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        result.removed = prune(self.sbom_dir, services)
         return result
 
     def _fetch_service(self, svc: Service, result: FetchResult) -> list[dict[str, str]]:
@@ -188,23 +197,28 @@ class ImageSbomFetcher:
                             "sbom": blob_path(self.sbom_dir, digest).name})
         return entries
 
-    def _prune(self) -> int:
-        """どのマニフェストからも参照されない SBOM を消す。"""
-        blobs = self.sbom_dir / BLOBS
-        if not blobs.is_dir():
-            return 0
-        used: set[str] = set()
-        for path in self.sbom_dir.glob("*.json"):
-            try:
-                used.update(e["sbom"] for e in json.loads(path.read_text(encoding="utf-8"))["images"])
-            except (OSError, ValueError, KeyError, TypeError):
-                return 0  # 読めないマニフェストがあれば安全側で何も消さない
-        removed = 0
-        for blob in blobs.glob("*.cdx.json"):
-            if blob.name not in used:
-                blob.unlink()
-                removed += 1
-        return removed
+
+def prune(sbom_dir: Path, services: list[Service]) -> int:
+    """``images`` をやめたサービスのマニフェストと、どこからも参照されない SBOM を消す。"""
+    blobs = sbom_dir / BLOBS
+    if not blobs.is_dir():
+        return 0
+    keep = {RUNNING, *(s.id for s in services if s.images)}
+    used: set[str] = set()
+    for path in sbom_dir.glob("*.json"):
+        if path.stem not in keep:
+            path.unlink()
+            continue
+        try:
+            used.update(e["sbom"] for e in json.loads(path.read_text(encoding="utf-8"))["images"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0  # 読めないマニフェストがあれば安全側で何も消さない
+    removed = 0
+    for blob in blobs.glob("*.cdx.json"):
+        if blob.name not in used:
+            blob.unlink()
+            removed += 1
+    return removed
 
 
 def repository_of(image: str) -> str:

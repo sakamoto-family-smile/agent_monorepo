@@ -6,7 +6,10 @@
 - news:brief: 抽出は終わっているのに BRIEF_WINDOW の間 brief が 1 件も付いていない
   (指示や出力の形の崩れで、要約だけ全部捨てている。PROPOSAL-0015)
 - detection:scan: 照合の最終成功が照合間隔の STALE_FACTOR 倍より古い
-- sbom:<service>: 本番イメージの SBOM (make detection-images) が IMAGE_SBOM_MAX_AGE_DAYS より古い
+- sbom:<service>: Cloud Run のイメージの SBOM (make detection-images) が IMAGE_SBOM_MAX_AGE_DAYS より古い
+- containers:sbom: 動いているコンテナの SBOM の収集 (1 時間ごと) が止まっている
+- containers:unscanned: イメージを調べられなかったコンテナがある
+- containers:unregistered: services.yaml に無いコンテナが動いている
 - host:<host_id>: 開発 PC のツール一覧 (launchd の make detection-host) が HOST_INVENTORY_MAX_AGE_HOURS より古い
 - remediation:mirror: origin/main の写し (detection が照合する) の最終更新が更新間隔の STALE_FACTOR 倍より古い
 
@@ -22,13 +25,15 @@ from pathlib import Path
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import OperationalError
 
+from ..common.services import Service
 from ..common.timeutil import parse_iso, to_iso
 from ..detection.host_inventory import (
     InvalidInventory,
     list_inventories,
     read_inventory,
 )
-from ..detection.images import read_manifest
+from ..detection.images import RUNNING, read_manifest
+from ..detection.running import unregistered
 from ..intel.schedule import FEED_STALE, STALE_FACTOR
 
 
@@ -170,6 +175,37 @@ def detection_checks(
         detail = "SBOM がありません" if generated is None else f"SBOM 作成 {(now - generated).days} 日前"
         out.append(Check(f"sbom:{service_id}", ok, f"{detail} (make detection-images)"))
     return out
+
+
+def container_checks(engine: Engine | None, sbom_dir: Path, max_age: timedelta, now: datetime) -> list[Check]:
+    """動いているコンテナの SBOM (running.py が 1 時間ごとに作る)。照合から漏れているもの自体を知らせる。"""
+    key = "containers:sbom"
+    try:
+        with engine.connect() as conn:  # type: ignore[union-attr]
+            configs = conn.execute(text("SELECT config_json FROM services WHERE service_id NOT LIKE 'container-%'"))
+            services = [Service.model_validate_json(c) for c in configs.scalars()]
+    except (AttributeError, OperationalError, ValueError):
+        return []  # detection.db が無い・古い (detection のチェックが知らせる)
+    if not any(s.containers for s in services):
+        return []
+    try:
+        manifest = read_manifest(sbom_dir, RUNNING)
+        if manifest is None:
+            return [Check(key, False, "SBOM がありません (make detection-running)")]
+        generated = parse_iso(str(manifest["generated_at"]))
+        refs = [str(e["ref"]) for e in manifest["images"]]
+        errors = [str(e["ref"]) for e in manifest.get("errors") or []]
+    except (ValueError, KeyError, TypeError) as e:
+        return [Check(key, False, f"マニフェストを読めません ({e})")]
+    hours = (now - generated).total_seconds() / 3600
+    unknown = unregistered(refs + errors, services)
+    return [
+        Check(key, now - generated <= max_age, f"SBOM の収集 {hours:.0f} 時間前 (launchd の hostcheck)"),
+        Check("containers:unscanned", not errors,
+              f"調べられないイメージ: {', '.join(errors)}" if errors else f"{len(refs)} 件を照合"),
+        Check("containers:unregistered", not unknown,
+              f"services.yaml に無い: {', '.join(unknown)}" if unknown else "すべて登録済み"),
+    ]
 
 
 def host_checks(hosts_dir: Path, max_age: timedelta, now: datetime) -> list[Check]:

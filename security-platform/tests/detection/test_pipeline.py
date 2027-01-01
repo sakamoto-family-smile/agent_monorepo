@@ -7,10 +7,10 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from src.common.timeutil import utc_now_iso
-
 from src.common.db import make_engine
 from src.common.services import ImageRef, Service
+from src.common.timeutil import utc_now_iso
+from src.detection.images import RUNNING
 from src.detection.pipeline import DetectionPipeline
 from tests.intel.test_pipeline import MAL, PYSEC, ghsa
 from tests.intel.test_pipeline import env as intel_env  # noqa: F401  (fixture)
@@ -222,7 +222,7 @@ def test_image_sbom_findings(image_setup):
         ("CVE-2026-3001", "pkg:deb/debian/openssl@3.0.22-1~deb12u1?distro=debian-12"):
             ("P3", "3.0.22-1~deb12u2", "transitive", "image", '["深刻度 High"]'),
         ("CVE-2026-3002", "pkg:deb/debian/curl@7.88.1-10%2Bdeb12u15?distro=debian-12"):
-            ("P4", None, "transitive", "image", '["深刻度 Critical","Debian で未修正 (P4 に下げる)"]'),
+            ("P4", None, "transitive", "image", '["深刻度 Critical","配布元で未修正 (P4 に下げる)"]'),
         ("CVE-2026-4001", "pkg:generic/node@24.19.0"):
             ("P3", "24.20.0", "transitive", "image", '["深刻度 High"]'),
         ("CVE-2026-1111", "pkg:pypi/examplelib@2.4.0"):
@@ -392,3 +392,52 @@ def test_claim_version_ranges_and_unknown_ecosystem(setup):
     assert r.early_warnings == 1
     [ev] = [e for t, e in events(p) if t == "warning.opened"]
     assert (ev["package"], ev["ecosystem"], ev["ecosystem_unknown"]) == ("leftish", "npm", True)
+
+
+# ── 動いているコンテナ ───────────────────────────────────────────────────────
+def running_sbom(paths, *refs: str, errors: tuple[str, ...] = (), purls: tuple[str, ...] = ()) -> None:
+    """running.py が置くのと同じ形で書く (どのコンテナも同じイメージ)。"""
+    image_sbom(paths, "tmp", *purls, refs=())
+    (paths.sbom_images_dir / "tmp.json").unlink()
+    (paths.sbom_images_dir / f"{RUNNING}.json").write_text(json.dumps({
+        "generated_at": utc_now_iso(),
+        "images": [{"ref": r, "image": "web:local", "digest": DIGEST, "seen_at": utc_now_iso()} for r in refs],
+        "errors": [{"ref": r, "reason": "No such image"} for r in errors],
+    }))
+
+
+@pytest.fixture
+def running_setup(image_setup):
+    make, paths = image_setup
+    p = make()
+    p.services = [Service(id="web", path="web/", exposure="external", deployed=True, containers=("web/*",))]
+    return p, paths
+
+
+NODE = "pkg:generic/node@24.15.0"
+
+
+def test_running_containers_are_matched_even_if_unregistered(running_setup):
+    p, paths = running_setup
+    running_sbom(paths, "web/app", "web/db", "other/app", "container/adhoc", purls=(NODE,))
+    r = p.run_scan()
+    assert r.incomplete == set()
+    assert sorted(q(p, "SELECT service_id, advisory_id, priority FROM findings")) == [
+        ("container-adhoc", "CVE-2026-4001", "P3"), ("container-other", "CVE-2026-4001", "P3"),
+        ("web", "CVE-2026-4001", "P3"),
+    ]
+    running_sbom(paths, "web/app", purls=(NODE,))  # 未登録のものが無くなれば閉じる
+    assert p.run_scan().resolved == 2
+
+
+def test_unscannable_or_missing_running_image_does_not_resolve(running_setup):
+    p, paths = running_setup
+    running_sbom(paths, "web/app", purls=(NODE,))
+    p.run_scan()
+    running_sbom(paths, errors=("web/app",))
+    r = p.run_scan()
+    assert (r.incomplete, r.resolved) == ({"web"}, 0)
+    assert "web: web/app のイメージを調べられません (No such image)" in r.warnings
+    (paths.sbom_images_dir / f"{RUNNING}.json").unlink()
+    r = p.run_scan()
+    assert (r.incomplete, r.resolved) == ({"web"}, 0)

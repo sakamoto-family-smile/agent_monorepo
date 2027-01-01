@@ -3,7 +3,14 @@
 #
 # netstat はここで動かして渡す。uv の Python のような正式な署名の無いプログラムから起動すると、
 # macOS が待ち受けの一覧を空にして返す (エラーにもならない)。Apple の bash からなら全部見える
+#
+# 引数なし (launchd) のときは、動いているコンテナのイメージの SBOM も作る。新しいイメージが無ければすぐ終わる。
+# 片方が失敗しても、もう片方は動かす
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 /usr/sbin/netstat -anv -p tcp | uv run python -m src.hostcheck collect --netstat-stdin "$@"
-exit "${PIPESTATUS[1]}"
+status="${PIPESTATUS[1]}"
+if [ "$#" -eq 0 ]; then
+  uv run python -m src.detection running || status=1
+fi
+exit "$status"

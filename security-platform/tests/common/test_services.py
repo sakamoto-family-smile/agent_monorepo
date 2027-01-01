@@ -1,6 +1,7 @@
 """config/services.yaml (資産台帳) がリポジトリの実態と一致しているかのテスト。"""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,14 @@ def test_auto_remediation_requires_lockfile():
     for s in load_services():
         if s.auto_remediation:
             assert s.lockfiles, f"{s.id}: auto_remediation には lockfile が必要"
+
+
+def test_every_lockfile_is_registered():
+    """新しいサービスの登録漏れを防ぐ。"""
+    registered = {s.path + lock for s in load_services() for lock in s.lockfiles}
+    tracked = subprocess.run(["git", "ls-files", "*uv.lock", "*package-lock.json"], cwd=MONOREPO,
+                             capture_output=True, text=True, check=True).stdout.split()
+    assert set(tracked) <= registered
 
 
 def test_rejects_duplicates_and_escaping_paths(tmp_path):
