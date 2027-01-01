@@ -11,7 +11,11 @@ from sqlalchemy import text
 
 from src.common.db import make_engine
 from src.common.migrate import upgrade
+from src.common.services import Service
+from src.common.timeutil import to_iso, utc_now
+from src.detection.images import RUNNING
 from src.notify.channels import ChannelError, GitHubIssues, LineChannel, split_text
+from src.notify.health import container_checks
 from src.notify.pipeline import NotifyPipeline, NotifySettings
 from tests.detection.test_pipeline import setup, uv_lock  # noqa: F401  (fixture)
 from tests.intel.test_pipeline import env as intel_env  # noqa: F401  (fixture)
@@ -238,3 +242,30 @@ def test_early_warning_and_digest_sections(notify, intel_env):  # noqa: F811
     assert "■ 未確認情報 (使っているパッケージと同じ名前) 1 件" in digest
     assert "■ 記事からの情報 (前回から): 確認済み 1 / 未確認 1 / OSV 登録済み 0" in digest
     assert "・確認済み npm other-pkg (悪性) — official-feed: Report 2" in digest
+
+
+def test_container_checks(notify, intel_env, tmp_path):  # noqa: F811
+    _, make_detection, *_ = notify
+    paths, now = intel_env[3], utc_now()
+    detection = make_detection()
+    detection.services = [*detection.services, Service(
+        id="web", path="web/", exposure="external", deployed=True, containers=("web/*",))]
+
+    def checks(age: timedelta = timedelta(0)) -> dict[str, bool]:
+        return {c.key: c.ok for c in container_checks(
+            make_engine(paths.sqlite_path("detection"), read_only=True), paths.sbom_images_dir, timedelta(hours=3),
+            now + age)}
+
+    def manifest(*refs: str, errors: tuple[str, ...] = ()) -> None:
+        paths.sbom_images_dir.mkdir(parents=True, exist_ok=True)
+        (paths.sbom_images_dir / f"{RUNNING}.json").write_text(json.dumps({
+            "generated_at": to_iso(now), "images": [{"ref": r} for r in refs],
+            "errors": [{"ref": r, "reason": "x"} for r in errors]}))
+
+    detection.run_scan()
+    assert checks() == {"containers:sbom": False}  # まだ集めていない
+    manifest("web/app")
+    assert checks() == {"containers:sbom": True, "containers:unscanned": True, "containers:unregistered": True}
+    assert checks(timedelta(hours=4))["containers:sbom"] is False
+    manifest("web/app", "other/app", errors=("web/db",))
+    assert checks() == {"containers:sbom": True, "containers:unscanned": False, "containers:unregistered": False}

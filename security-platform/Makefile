@@ -4,7 +4,7 @@
         test clean logs \
         vuln-migrate intel-bootstrap intel-osv intel-osv-full intel-kev intel-epss intel-reports intel-extract intel-claims \
         llm-check llm-run llm-eval \
-        intel-health remediation-mirror remediation-status remediation-retry detection-scan detection-findings detection-images detection-host host-inventory-install host-inventory-uninstall host-check host-health hostcheck-install hostcheck-uninstall detection-exceptions notify-test notify-digest notify-news notify-news-weekly notify-health analytics duck-ui up down ps logs-vuln
+        intel-health remediation-mirror remediation-status remediation-retry detection-scan detection-findings detection-running detection-images detection-host host-inventory-install host-inventory-uninstall host-check host-health hostcheck-install hostcheck-uninstall detection-exceptions notify-test notify-digest notify-news notify-news-weekly notify-health analytics duck-ui up down ps logs-vuln
 
 # ── defaults ────────────────────────────────────────────────────────────────
 DASHBOARD_PORT ?= 8000
@@ -55,7 +55,8 @@ help:
 	@echo "    remediation-mirror origin/main の写し (detection が照合するモノレポ) を今すぐ最新に"
 	@echo "    remediation-status 写しと自動改修の状態   remediation-retry ARGS='--service <id>'  失敗した版の記録を消してやり直させる"
 	@echo "    detection-scan lockfile・本番イメージを照合して findings を更新  detection-findings  未対応の Finding 一覧"
-	@echo "    detection-images 本番イメージの SBOM を作る (ホストで gcloud・docker を使う。デプロイのたびに実行)"
+	@echo "    detection-running 動いているコンテナのイメージの SBOM を作る (ホストで docker を使う。host-check と一緒に 1 時間ごとに動く)"
+	@echo "    detection-images Cloud Run のイメージの SBOM を作る (ホストで gcloud・docker を使う。Cloud Run を再開したときだけ)"
 	@echo "    detection-host   開発 PC のツール一覧を作る (ホストで実行)。定期実行は host-inventory-install (launchd、1 日 1 回)"
 	@echo "    host-check       Mac とコンテナの状態を集める (ホストで実行。ARGS='--only macos' で表示だけ)。定期実行は hostcheck-install (launchd、1 時間ごと)"
 	@echo "    host-health      直近 24 時間の収集を確かめる (止まっている・確認できない項目があれば exit 1)"
@@ -217,6 +218,10 @@ notify-news-weekly:
 
 notify-health:
 	$(COMPOSE) run --rm --no-deps notify python -m src.notify health
+
+# ホストで実行する (docker を使う。SQLite には触らず data/sbom/images/ に書くだけ)。1 時間ごとの host-check でも動く
+detection-running:
+	uv run python -m src.detection running
 
 # ホストで実行する (gcloud の認証と docker を使う。SQLite には触らず data/sbom/images/ に書くだけ)
 detection-images:

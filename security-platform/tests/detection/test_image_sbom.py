@@ -74,8 +74,33 @@ def test_runtimes_and_libraries(tmp_path):
     assert got == {
         ("Bitnami", "python", "3.12.16"), ("Bitnami", "node", "24.22.1"),
         ("PyPI", "pip", "25.0.1"), ("PyPI", "brotli", "1.1.0"), ("npm", "@scope/x", "2.0.0"),
-        ("purl:apk", "alpine/busybox", "1.36"),  # 未対応のエコシステムとして残す
+        ("purl:apk", "alpine/busybox", "1.36"),  # 版の分からない OS は未対応として残す
     }
+
+
+@pytest.mark.parametrize(("purl", "expected"), [
+    ("pkg:apk/alpine/libssl3@3.5.4-r0?arch=aarch64&distro=alpine-3.22.2&upstream=openssl",
+     ("Alpine:v3.22", "openssl", "3.5.4-r0", "pkg:apk/alpine/openssl@3.5.4-r0?distro=alpine-3.22")),
+    ("pkg:apk/wolfi/bash-binsh@5.3-r14?arch=aarch64&distro=wolfi-20230201&upstream=bash",
+     ("Wolfi", "bash", "5.3-r14", "pkg:apk/wolfi/bash@5.3-r14")),
+    ("pkg:deb/ubuntu/libc6@2.35-0ubuntu3.15?arch=arm64&distro=ubuntu-22.04&upstream=glibc",
+     ("Ubuntu:22.04:LTS", "glibc", "2.35-0ubuntu3.15", "pkg:deb/ubuntu/glibc@2.35-0ubuntu3.15?distro=ubuntu-22.04")),
+    ("pkg:deb/ubuntu/bash@5.2-1?distro=ubuntu-25.10",
+     ("Ubuntu:25.10", "bash", "5.2-1", "pkg:deb/ubuntu/bash@5.2-1?distro=ubuntu-25.10")),
+    ("pkg:rpm/redhat/openssl-libs@3.5.8-2.el9_8?arch=aarch64&distro=rhel-9.8&epoch=1&upstream=openssl-3.5.8.src.rpm",
+     ("Red Hat:9", "openssl-libs", "1:3.5.8-2.el9_8", "pkg:rpm/redhat/openssl-libs@1%3A3.5.8-2.el9_8?distro=rhel-9")),
+    ("pkg:golang/golang.org/x/net@v0.40.0",
+     ("Go", "golang.org/x/net", "v0.40.0", "pkg:golang/golang.org/x/net@v0.40.0")),
+    ("pkg:golang/stdlib@1.25.3", ("Go", "stdlib", "1.25.3", "pkg:golang/stdlib@1.25.3")),
+    ("pkg:cargo/serde@1.0.0", ("crates.io", "serde", "1.0.0", "pkg:cargo/serde@1.0.0")),
+    # 2 桁の版は、Bitnami の 3 桁の版と比べられるように補う
+    ("pkg:generic/postgresql@16.16", ("Bitnami", "postgresql", "16.16.0", "pkg:generic/postgresql@16.16")),
+    ("pkg:deb/debian/postgresql-17@17.12-1.pgdg13%2B1?distro=debian-13.7",
+     ("Bitnami", "postgresql", "17.12.0", "pkg:generic/postgresql@17.12")),
+])
+def test_other_ecosystems(tmp_path, purl, expected):
+    [c] = parse_image_sbom(cdx(tmp_path / "s.json", {"type": "library", "name": "x", "purl": purl}), "x", DIGEST).components
+    assert (c.ecosystem, c.name, c.version, c.purl) == expected
 
 
 def test_invalid_sbom(tmp_path):

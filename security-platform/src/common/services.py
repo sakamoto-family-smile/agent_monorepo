@@ -4,6 +4,8 @@ detection が照合のたびに読み、detection.db の services に写す。
 """
 from __future__ import annotations
 
+import re
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Literal
 
@@ -36,6 +38,9 @@ class ImageRef(BaseModel):
         return f"cloud_run_job:{self.cloud_run_job}"
 
 
+_CONTAINER_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]*/(\*|[a-z0-9][a-z0-9_.-]*)$")
+
+
 class Service(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -45,6 +50,10 @@ class Service(BaseModel):
     deployed: bool
     lockfiles: tuple[str, ...] = ()
     images: tuple[ImageRef, ...] = ()
+    # Mac mini で動かすコンテナ (compose の <プロジェクト>/<サービス>。サービスは * で全部)
+    containers: tuple[str, ...] = ()
+    # 決まった時間だけ動くコンテナのイメージ (手元のタグ)。動いていないときも調べる
+    local_images: tuple[str, ...] = ()
     auto_remediation: bool = False
     # host: 開発 PC (services.yaml には書かない。data/sbom/hosts/ の一覧から照合のたびに作る)
     kind: Literal["service", "host"] = "service"
@@ -55,6 +64,18 @@ class Service(BaseModel):
         if v.startswith("/") or ".." in Path(v).parts:
             raise ValueError("path must be relative to the monorepo root")
         return v if v.endswith("/") else f"{v}/"
+
+    @field_validator("containers")
+    @classmethod
+    def _container_patterns(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        for pattern in v:
+            if not _CONTAINER_PATTERN.match(pattern):
+                raise ValueError(f"containers: <プロジェクト>/<サービス> の形で書く ({pattern})")
+        return v
+
+    def owns(self, ref: str) -> bool:
+        """``ref`` (running.py が付ける <プロジェクト>/<サービス> か local:<タグ>) がこのサービスのものか。"""
+        return any(fnmatchcase(ref, p) for p in self.containers) or ref in {f"local:{t}" for t in self.local_images}
 
 
 def load_services(path: Path = SERVICES_PATH) -> list[Service]:

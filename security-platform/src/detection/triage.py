@@ -9,11 +9,11 @@
 
 P1 以外は、次のどれかなら 1 段下げる (重ねては下げない)。
 - dev 依存からしか届かない (本番では読み込まれない)
-- 本番で稼働しておらず外部にも公開していないサービス
+- 外部に公開していないサービス (exposure: none。稼働しているかは問わない)
 - 開発 PC のツール (外部に公開しておらず、使うのは本人だけ)
 悪性パッケージは入れた時点 (開発機・CI) で被害が出るので下げない。
 
-OS パッケージ (Debian) で修正版がまだ無いものは、P1 以外は P4 (期限なし) にする。
+OS パッケージで修正版がまだ無いものは、P1 以外は P4 (期限なし) にする。
 こちらで打てる手が無く、期限を付けても超過が積み上がるだけなので。修正版が出れば
 次の照合で本来の優先度に戻り、そこから期限を数える。
 """
@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from ..common.services import Service
 from .lockfiles import Component
 from .matcher import AdvisoryInfo
-from .versions import DEBIAN_PREFIX
+from .versions import is_os
 
 PRIORITIES = ("P1", "P2", "P3", "P4")
 EPSS_HIGH = 0.1
@@ -57,17 +57,17 @@ def triage(
 ) -> Triage:
     priority, reason = _base(adv)
     reasons = [reason]
-    if priority != "P1" and fixed_version is None and component.ecosystem.startswith(DEBIAN_PREFIX):
+    if priority != "P1" and fixed_version is None and is_os(component.ecosystem):
         if priority != "P4":
-            reasons.append("Debian で未修正 (P4 に下げる)")
+            reasons.append("配布元で未修正 (P4 に下げる)")
         return Triage("P4", tuple(reasons))
     if priority != "P1":
         if component.scope == "dev":
             reasons.append("dev 依存のみ (1 段下げ)")
         elif service.kind == "host":
             reasons.append("開発 PC のツール (1 段下げ)")
-        elif not service.deployed and service.exposure == "none":
-            reasons.append("未稼働・非公開のサービス (1 段下げ)")
+        elif service.exposure == "none":
+            reasons.append(f"{'非公開' if service.deployed else '未稼働・非公開'}のサービス (1 段下げ)")
         if len(reasons) > 1:
             priority = PRIORITIES[min(PRIORITIES.index(priority) + 1, len(PRIORITIES) - 1)]
     return Triage(priority, tuple(reasons))

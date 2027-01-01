@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import pytest
 
-from src.detection.versions import in_range, is_affected, is_supported, smallest_fix_above, version_key
+from src.detection.versions import (
+    in_range,
+    is_affected,
+    is_supported,
+    osv_ecosystems,
+    smallest_fix_above,
+    version_key,
+)
 
 
 def eco(*events: dict[str, str], type_: str = "ECOSYSTEM") -> dict:
@@ -75,4 +82,72 @@ def test_debian_and_bitnami_ranges():
                                           {"introduced": "23.0.0"}, {"fixed": "24.18.1"}]}]
     assert is_affected("Bitnami", "24.18.0", node, []) is True
     assert is_affected("Bitnami", "24.22.1", node, []) is False
-    assert is_supported("Debian:13") and is_supported("Bitnami") and not is_supported("Ubuntu:24.04:LTS")
+    for supported in ("Debian:13", "Ubuntu:24.04:LTS", "Alpine:v3.22", "Wolfi", "Red Hat:9", "Go", "Bitnami"):
+        assert is_supported(supported)
+    assert not is_supported("Packagist")
+
+
+def order(ecosystem: str, a: str, b: str) -> int:
+    ka, kb = version_key(ecosystem, a), version_key(ecosystem, b)
+    return (ka > kb) - (ka < kb)
+
+
+@pytest.mark.parametrize(("a", "b", "expected"), [
+    ("1.2.3-r0", "1.2.3-r0", 0),
+    ("1.2.3-r10", "1.2.3-r9", 1),
+    ("1.10-r0", "1.9-r0", 1),
+    ("1.2-r5", "1.2.0-r0", -1),       # 桁が多い方が後
+    ("1.05", "1.1", -1),              # 0 から始まる 2 つ目以降の数字は小数のように比べる
+    ("3.0_rc1-r0", "3.0-r0", -1),
+    ("3.0_alpha2", "3.0_beta1", -1),
+    ("3.0_p1-r0", "3.0-r9", 1),
+    ("3.13.18_git20261030-r0", "3.13.18-r2", 1),
+    ("1.1.1w-r0", "1.1.1k-r9", 1),
+    ("1.1.1a", "1.1.1", 1),
+])
+def test_apk_version_order(a, b, expected):
+    assert order("Alpine:v3.22", a, b) == expected
+    assert order("Alpine:v3.22", b, a) == -expected
+
+
+@pytest.mark.parametrize(("a", "b", "expected"), [
+    ("2.34-283.el9_8", "2.34-100.el9", 1),
+    ("1:1.0-1", "2.0-1", 1),          # epoch が最優先。書いていなければ 0
+    ("0:2.0-1", "2.0-1", 0),
+    ("1.0~rc1-1", "1.0-1", -1),
+    ("1.0^git1-1", "1.0-1", 1),
+    ("1.0^git1-1", "1.0.1-1", -1),
+    ("1.0a-1", "1.0.1-1", -1),        # 数字は英字より後
+    ("1.010-1", "1.10-1", 0),
+    ("60.el9_2.7", "60.el9", 1),
+])
+def test_rpm_version_order(a, b, expected):
+    assert order("Red Hat:9", a, b) == expected
+    assert order("Red Hat:9", b, a) == -expected
+
+
+def test_os_ranges():
+    never = [eco({"introduced": "1.0.2"}, {"fixed": "0"})]  # Alpine: 影響を受けたことが無い
+    assert is_affected("Alpine:v3.22", "3.5.4-r0", never, []) is False
+    fixed = [eco({"introduced": "0"}, {"fixed": "1:3.0.1-43.el9_0"})]
+    assert is_affected("Red Hat:9", "1:3.0.1-41.el9_0", fixed, []) is True
+    assert is_affected("Red Hat:9", "1:3.5.8-2.el9_8", fixed, []) is False
+    assert is_affected("Wolfi", "not a version", [eco({"introduced": "0"}, {"fixed": "1.0-r0"})], []) is None
+    go = [eco({"introduced": "1.26.0-0"}, {"fixed": "1.26.3"}, type_="SEMVER")]
+    assert is_affected("Go", "v1.26.1", go, []) is True
+    assert is_affected("Go", "1.25.9", go, []) is False
+
+
+@pytest.mark.parametrize(("version", "fixed", "expected"), [
+    ("1:24.1.0-1.module+el9+1+a", "1:24.2.0-1.module+el9+2+b", True),
+    ("1:24.1.0-1.module+el9+1+a", "1:26.1.0-1.module+el9+2+b", False),  # 別の系列の更新
+    ("1:16.1.0-1.el9", "1:18.1.0-1.module+el9+2+b", False),             # モジュールでない版とは別物
+])
+def test_redhat_module_streams(version, fixed, expected):
+    assert is_affected("Red Hat:9", version, [eco({"introduced": "0"}, {"fixed": fixed})], []) is expected
+
+
+def test_redhat_reads_both_channels():
+    assert osv_ecosystems("Red Hat:9") == (
+        "Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream")
+    assert osv_ecosystems("Wolfi") == ("Wolfi",)

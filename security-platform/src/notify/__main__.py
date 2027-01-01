@@ -33,7 +33,13 @@ from ..config import settings
 from ..detection.triage import PRIORITIES
 from ..intel.schedule import schedule
 from .channels import GitHubIssues, LineChannel
-from .news import daily_message, load_news_config, previous_week, select_weekly, weekly_issue
+from .news import (
+    daily_message,
+    load_news_config,
+    previous_week,
+    select_weekly,
+    weekly_issue,
+)
 from .pipeline import (
     JOB_DIGEST,
     JOB_EVENTS,
@@ -72,6 +78,7 @@ def build_pipeline() -> NotifyPipeline:
             timedelta(minutes=settings.detection_scan_interval_minutes),
             timedelta(days=settings.image_sbom_max_age_days), schedule(),
             timedelta(hours=settings.host_inventory_max_age_hours),
+            timedelta(hours=settings.hostcheck_max_age_hours),
             timedelta(minutes=settings.remediation_mirror_interval_minutes),
             load_news_config(settings.news_path)
             if settings.news_daily_enabled or settings.news_weekly_enabled else None,

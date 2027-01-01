@@ -14,11 +14,19 @@ from dataclasses import dataclass, field
 from sqlalchemy import Engine, bindparam, text
 
 from .lockfiles import Component, canonical_pypi_name
-from .versions import is_affected, is_supported, is_vscode, smallest_fix_above
+from .versions import (
+    is_affected,
+    is_supported,
+    is_vscode,
+    osv_ecosystems,
+    smallest_fix_above,
+)
 
 logger = logging.getLogger(__name__)
 
 CHUNK = 500
+# 同じ内容が CVE ごとの Advisory (UBUNTU-CVE-*・DEBIAN-CVE-*) にもあるので、まとめの告知は数えない
+DUPLICATE_RECORDS = ("USN-", "DSA-", "DLA-")
 
 
 @dataclass(frozen=True)
@@ -51,7 +59,7 @@ class _Hit:
 @dataclass
 class MatchStats:
     components: int = 0
-    unsupported: int = 0  # 照合できないエコシステム
+    unsupported: dict[str, int] = field(default_factory=dict)  # 照合できないエコシステム → 件数
     unevaluable: int = 0  # 範囲を評価できなかった (バージョンの形式が違う等) 組み合わせ
     by_ecosystem: dict[str, int] = field(default_factory=dict)
 
@@ -113,13 +121,15 @@ class Matcher:
         by_eco: dict[str, list[Component]] = defaultdict(list)
         for c in components:
             if not is_supported(c.ecosystem):
-                stats.unsupported += 1
+                stats.unsupported[c.ecosystem] = stats.unsupported.get(c.ecosystem, 0) + 1
                 continue
             by_eco[c.ecosystem].append(c)
         hits: dict[tuple[str, str], _Hit] = {}
         for eco, comps in by_eco.items():
             osv_names = {c.purl: self._osv_names(c) for c in comps}
-            rows = self._affected_rows(eco, sorted({n for ns in osv_names.values() for n in ns}))
+            names = sorted({n for ns in osv_names.values() for n in ns})
+            rows = [r for osv in osv_ecosystems(eco) for r in self._affected_rows(osv, names)
+                    if not r[1].startswith(DUPLICATE_RECORDS)]
             by_name: dict[str, list[tuple]] = defaultdict(list)
             for row in rows:
                 by_name[row[2]].append(row)
@@ -148,4 +158,6 @@ class Matcher:
             ))
         if stats.unevaluable:
             logger.info("unevaluable affected ranges: %d", stats.unevaluable)
+        if stats.unsupported:
+            logger.info("unsupported components: %s", stats.unsupported)
         return matches, stats

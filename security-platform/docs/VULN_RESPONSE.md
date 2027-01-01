@@ -74,7 +74,7 @@ flowchart LR
   end
 
   REPO["GitHub の main<br/>lockfile・config/services.yaml"]
-  IMGSBOM[("data/sbom/images/<br/>本番イメージの SBOM<br/>make detection-images (ホスト)")]
+  IMGSBOM[("data/sbom/images/<br/>動いているイメージの SBOM<br/>launchd で 1 時間ごと (ホスト)")]
   HOSTINV[("data/sbom/hosts/<br/>開発 PC のツール一覧<br/>launchd で 1 日 1 回 (ホスト)")]
   NOTIFY["LINE (専用 Bot)<br/>GitHub Issues (private)"]
   PR["GitHub PR<br/>(CI が通れば自動マージ。P1 は人)"]
@@ -176,7 +176,8 @@ make llm-eval            # L4: 評価用の記事で抜き出しの精度を見�
 make intel-health        # 情報源ごとの最終成功時刻 (古いものがあれば exit 1。DB には書かない)
 make detection-scan      # lockfile・本番イメージを照合して findings を更新 (常駐の detection も 1 時間ごとに実行)
 make detection-findings  # 未対応の Finding を優先度・期限順に表示
-make detection-images    # 本番イメージの SBOM を作る (ホストで実行。下記)
+make detection-running   # 動いているコンテナのイメージの SBOM を作る (ホストで実行。1 時間ごとに自動。下記)
+make detection-images    # Cloud Run のイメージの SBOM を作る (ホストで実行。再開したときだけ。下記)
 make detection-host      # 開発 PC のツール一覧を作る (ホストで実行。定期実行は make host-inventory-install)
 make host-check          # Mac とコンテナの状態を集める (ホストで実行。定期実行は make hostcheck-install)
 make detection-exceptions ARGS="list"   # 例外の一覧 (add / revoke は下記)
@@ -203,7 +204,7 @@ Docker Desktop の VM をまたいで同じ WAL ファイルを共有するこ�
 | `RAW_RETENTION_DAYS` | 30 | KEV・EPSS・OSV 差分の生データ保持日数 |
 | `OSV_RAW_FULL_SNAPSHOTS_KEPT` | 2 | OSV 全量の保持世代数 (完了した実行だけを数える) |
 | `MIN_FREE_DISK_GB` | 10 | 空きがこれを下回ったら全量のダウンロードを止める |
-| `IMAGE_SBOM_MAX_AGE_DAYS` | 7 | 本番イメージの SBOM がこれより古いと照合時に警告する |
+| `IMAGE_SBOM_MAX_AGE_DAYS` | 7 | Cloud Run のイメージの SBOM がこれより古いと照合時に警告する |
 | `HOST_HISTORY_DAYS` | 90 | 開発 PC で過去に入っていた版を、悪性パッケージとだけ照合し続ける日数 |
 | `HOSTCHECK_MAX_AGE_HOURS` | 3 | Mac の状態の収集がこれより古いと、`make host-health` が止まっているとみなす |
 | `HOST_SNAPSHOT_RETENTION_DAYS` | 30 | Mac の状態のファイルを残す日数 |
@@ -246,7 +247,7 @@ Docker Desktop の VM をまたいで同じ WAL ファイルを共有するこ�
 | | `data/remediation.db` | remediation のみ | ジョブの実行記録・改修 (`runs`・`run_steps`)・失敗した版 (`attempts`)・まとめ方 (`service_modes`)・イベント |
 | 改修の受け渡し | `data/remediation/jobs/in/` `jobs/out/` | in は remediation、out は remediation-updater | 改修 1 回ごとの依頼 (対象のディレクトリの写しと上げる版) と結果 (更新後の uv.lock)。remediation が回収したら消す |
 | main の写し | `data/remediation/main` → `snapshots/<sha>/` | remediation | origin/main のコミットの中身 (GitHub の tarball)。detection はこれを照合する。1 つ前の世代まで残す |
-| SBOM | `data/sbom/images/<service_id>.json` + `blobs/sha256-<digest>.cdx.json` | `make detection-images` (ホスト) | 本番イメージの SBOM (CycloneDX)。ダイジェストごとに 1 つ、参照されなくなったら消す |
+| SBOM | `data/sbom/images/<service_id>.json` + `blobs/sha256-<digest>.cdx.json` | ホスト (1 時間ごと)。Cloud Run の分は `make detection-images` | 動いているコンテナの一覧 (`_running.json`) と、イメージの SBOM (CycloneDX)。ダイジェストごとに 1 つ、参照されなくなったら消す |
 | ツール一覧 | `data/sbom/hosts/<host_id>.json` | `make detection-host` (ホスト、launchd) | 開発 PC のツール一覧 (独自の JSON)。本人だけが読める権限 (0600) で書く。過去の版は detection.db の `host_components` |
 | Mac の状態 | `data/host/snapshots/<時刻>.json` | `make host-check` (ホスト、launchd) | macOS の設定・常駐するもの・待ち受けポート・コンテナの動かし方・公開口。本人だけが読める権限 (0600) で書き、30 日で消す |
 | イベント | 各 DB の `events` + `data/events/type=*/dt=*/<producer>.jsonl` | 発行側 | 受信側は発行側 DB を読み取り専用で開き、自分の `event_cursors` で位置を持つ |
@@ -430,25 +431,49 @@ KEV にだけ載っている CVE (主に製品の脆弱性) は、パッケー�
 | P3 | High | 30 日 |
 | P4 | それ以外 | なし |
 
-P1 以外は、dev 依存のみ、未稼働・非公開のサービス、開発 PC のツールのどれかなら 1 段下げる (重ねては下げない)。
+P1 以外は、dev 依存のみ、外部に公開していないサービス (`exposure: none`)、開発 PC のツールのどれかなら 1 段下げる (重ねては下げない)。
 OS パッケージ (Debian) で修正版がまだ無いものは、P1 以外は P4 (期限なし) にする
 (こちらで打てる手が無いため。修正版が出れば本来の優先度に戻り、そこから期限を数える)。
 優先度が上がったら期限を今から数え直して早め、下がったら初回検知から数え直す。
 変化は detection.db の `finding.opened` / `finding.reopened` / `finding.updated` / `finding.resolved` に出る。
 分析 DB では `marts.mart_open_findings` / `marts.mart_findings_by_service` で見る。
 
-### 本番イメージの照合
+### 動いているイメージの照合
 
-`services.yaml` の `images` に Cloud Run のサービス (`cloud_run`) かジョブ (`cloud_run_job`) を書くと、
-本番で今動いているイメージを照合する。detection コンテナはネットワークを持たないので、
-イメージの取得と SBOM の生成だけはホストで行う。
+Mac mini で動いている全コンテナのイメージを照合する。対象は `docker ps` から決めるので、登録し忘れたコンテナも漏れない。
+detection コンテナは Docker に触れないので、SBOM の生成だけはホストで行う (`make hostcheck-install` で登録した 1 時間ごとの処理)。
+
+```bash
+make detection-running   # 今すぐ作る (docker が動くこと)。照合は次の scan
+```
+
+1. 動いているコンテナごとに、compose の `<プロジェクト>/<サービス>` とイメージのダイジェストを調べる (env・引数は読まない)
+2. まだ SBOM の無いイメージだけ `docker save` で書き出し、通信できない syft コンテナ (`SYFT_IMAGE`、ダイジェスト固定) で CycloneDX にする
+3. `data/sbom/images/_running.json` を書き換える。止まったコンテナは 24 時間だけ残す (作り直しの間に Finding を閉じないため)
+
+どのサービスのものかは `services.yaml` の `containers` で決める。
+
+| 場合 | 扱い |
+|---|---|
+| `containers` に当てはまる | そのサービスの Finding にする |
+| どこにも当てはまらない | `container-<プロジェクト>` として照合し、「未登録」を LINE に知らせる |
+| 決まった時間だけ動く | `local_images` にイメージのタグを書く。動いていないときも調べる |
+| イメージを調べられない | 「調べられない」を LINE に知らせ、そのサービスの Finding は閉じない |
+
+`docker compose build` でタグを付け替えた後、コンテナを作り直していないと、動いているイメージが手元から消えて調べられなくなる。
+作り直せば (`docker compose up -d`) 直る。
+
+### Cloud Run のイメージの照合
+
+止めているあいだは使わない。再開 (コールドスタンバイ) したら、`services.yaml` の `images` に
+Cloud Run のサービス (`cloud_run`) かジョブ (`cloud_run_job`) を書き、`exposure`・`deployed` も戻す。
 
 ```bash
 make detection-images   # = uv run python -m src.detection images (gcloud にログイン済み・docker が動くこと)
 ```
 
 1. `gcloud run services|jobs describe` で今のイメージを調べ、Artifact Registry でダイジェストに解決する
-2. まだ SBOM の無いダイジェストだけ syft (`SYFT_IMAGE`、ダイジェスト固定) で CycloneDX にする。
+2. まだ SBOM の無いダイジェストだけ syft で CycloneDX にする。
    レジストリの認証は `gcloud auth print-access-token` の短命なトークンを環境変数で渡す
 3. `data/sbom/images/<service_id>.json` を書き換える。1 つでも調べられなかったサービスは前回のまま残す
 
@@ -456,13 +481,19 @@ make detection-images   # = uv run python -m src.detection images (gcloud にロ
 デプロイのたびに実行する。SBOM が `IMAGE_SBOM_MAX_AGE_DAYS` (既定 7 日) より古いと照合時に警告し、
 `images` に書いたのに SBOM が無いサービスは照合が欠けているものとして Finding を閉じない。
 
+### イメージの中身ごとの照合のしかた
+
 | 中身 | エコシステム | 照合のしかた |
 |---|---|---|
 | OS パッケージ (`pkg:deb/debian`) | `Debian:<メジャー版>` | ソースパッケージ名 (purl の `upstream`) と Debian のバージョン (dpkg の比較規則) |
-| 実行環境の本体 (`/usr/local` の python・node、NodeSource の nodejs) | `Bitnami` | 上流のバージョン番号 (Bitnami の Advisory は上流の版で範囲を持つ) |
+| OS パッケージ (`pkg:deb/ubuntu`) | `Ubuntu:<版>` | 同上 |
+| OS パッケージ (`pkg:apk`) | `Alpine:<版>`・`Wolfi`・`Chainguard` | 元のパッケージ名 (purl の `upstream`) と apk の比較規則 |
+| OS パッケージ (`pkg:rpm/redhat`) | `Red Hat:<メジャー版>` | パッケージ名と rpm の比較規則。修正版が出たものだけ (未修正のものは OSV に無い)。モジュールは同じ系列の更新とだけ比べる |
+| 実行ファイルに埋め込まれたライブラリ (`pkg:golang`・`pkg:cargo`) | `Go`・`crates.io` | 名前と SemVer。Go は本体 (`stdlib`) も照合する |
+| 実行環境・DB の本体 (`/usr/local` の python・node・redis・postgresql、NodeSource・PGDG の apt) | `Bitnami` | 上流のバージョン番号 (Bitnami の Advisory は上流の版で範囲を持つ) |
 | 同梱ライブラリ (`pkg:pypi` / `pkg:npm`) | `PyPI` / `npm` | lockfile と同じ。ベースイメージの pip など lockfile に無いものも拾う |
 
-Ubuntu・Alpine の OS パッケージやその他の種類は SBOM には残すが、照合は未対応 (件数だけ数える)。
+その他の種類は SBOM には残すが、照合は未対応 (件数だけ数える)。
 
 ### Mac とコンテナの状態の収集 (PROPOSAL-0023)
 
@@ -559,7 +590,10 @@ detection.db・intel.db は読み取り専用で開き、自分の notify.db に
 | `feed:<feed_id>` | そのフィードの最終成功が 24 時間より古い。一度も取れていなければ 3 回続けて失敗したとき |
 | `llm:extractor` | 抽出待ちの記事が 48 時間より前から残っている (extractor が止まっている・トークンが空か期限切れ・利用上限)。直近の停止理由を添える |
 | `detection:scan` | 照合の最終成功が照合間隔の 3 倍より古い (3 時間) |
-| `sbom:<service>` | 本番イメージの SBOM が `IMAGE_SBOM_MAX_AGE_DAYS` (7 日) より古い |
+| `containers:sbom` | 動いているコンテナの SBOM の収集が `HOSTCHECK_MAX_AGE_HOURS` (3 時間) より古い |
+| `containers:unscanned` | イメージを調べられないコンテナがある |
+| `containers:unregistered` | `services.yaml` に無いコンテナが動いている |
+| `sbom:<service>` | Cloud Run のイメージの SBOM が `IMAGE_SBOM_MAX_AGE_DAYS` (7 日) より古い |
 | `host:<host_id>` | 開発 PC のツール一覧が `HOST_INVENTORY_MAX_AGE_HOURS` (48 時間) より古い (launchd が止まっている・PC を使っていない) |
 | `remediation:mirror` | origin/main の写し (照合の対象) の最終更新が更新間隔の 3 倍より古い (30 分) |
 
@@ -686,8 +720,8 @@ DuckDB の `sqlite` 拡張を使う。初回に extensions.duckdb.org から自�
   公式の告知から LLM が誤って読んだ主張も、根拠の 1 文が記事にあれば照合に使われる (P1 になり得る)。誤りなら例外 (`false_positive`) で閉じる
 - 既存の `src/collector/` / `src/analyzer/` / `src/notifier/` (data/security.db) は当面そのまま残す。
   A1・A2・notify と役割が重なるので、使っていないことを確かめてから整理する
-- A2 のイメージ照合は Debian の OS パッケージと Python・Node.js の本体まで。Ubuntu・Alpine・Go などのバイナリに組み込まれたものは照合しない
-- 本番イメージの SBOM はホストの `make detection-images` で作る (自動では更新しない)。デプロイ後に実行し忘れると、7 日後から照合時に警告が出る。
+- ライブラリの中に同梱された C のライブラリ (Python の wheel の `*.libs/` など) は、SBOM に名前が出ないので照合できない
+- Cloud Run のイメージの SBOM はホストの `make detection-images` で作る (自動では更新しない)。デプロイ後に実行し忘れると、7 日後から照合時に警告が出る。
   piyolog-analytics・driving-license-bot・fujisawa-info-bot は main へのマージで自動デプロイされる (`.github/workflows/deploy.yml`) ので、
   マージ後の SBOM の更新を忘れやすい
 - 開発 PC で照合できるのは OSV にあるもの (npm・PyPI・VS Code / Open VSX の拡張) だけ。Claude Code のプラグイン・スキル、
