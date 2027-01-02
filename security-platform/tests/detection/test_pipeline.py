@@ -440,7 +440,8 @@ def running_sbom(paths, *refs: str, errors: tuple[str, ...] = (), purls: tuple[s
 def running_setup(image_setup):
     make, paths = image_setup
     p = make()
-    p.services = [Service(id="web", path="web/", exposure="external", deployed=True, containers=("web/*",))]
+    p._load_services = lambda: [
+        Service(id="web", path="web/", exposure="external", deployed=True, containers=("web/*",))]
     return p, paths
 
 
