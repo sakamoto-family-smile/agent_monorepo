@@ -158,7 +158,7 @@ def host_scan(intel_env, tmp_path):  # noqa: F811
 
     def make() -> DetectionPipeline:
         return DetectionPipeline(make_engine(paths.sqlite_path("detection")),
-                                 make_engine(paths.sqlite_path("intel"), read_only=True), paths, repo, [],
+                                 make_engine(paths.sqlite_path("intel"), read_only=True), paths, repo, lambda: [],
                                  host_history=timedelta(days=90))
 
     return make, inventory

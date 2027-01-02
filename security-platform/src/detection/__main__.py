@@ -50,7 +50,7 @@ def build_pipeline(*, read_only: bool = False) -> DetectionPipeline:
         make_engine(paths.sqlite_path("intel"), read_only=True),
         paths,
         settings.repo_dir,
-        load_services(settings.services_path),
+        lambda: load_services(settings.services_path),
         timedelta(days=settings.image_sbom_max_age_days),
         timedelta(days=settings.host_history_days),
     )

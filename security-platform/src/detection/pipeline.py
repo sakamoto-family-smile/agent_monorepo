@@ -20,7 +20,7 @@ import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -119,13 +119,15 @@ class Desired:
 class DetectionPipeline:
     def __init__(
         self, engine: Engine, intel_engine: Engine, paths: DataPaths, repo_root: Path,
-        services: list[Service], image_sbom_max_age: timedelta = timedelta(days=7),
+        load_services: Callable[[], list[Service]], image_sbom_max_age: timedelta = timedelta(days=7),
         host_history: timedelta = timedelta(days=90),
     ) -> None:
         self.engine = engine
         self.paths = paths
         self.repo_root = repo_root
-        self.services = services
+        # 常駐したまま main の写しが更新されるので、起動時の内容を使い続けず、照合のたびに読み直す
+        self._load_services = load_services
+        self.services: list[Service] = []
         self.image_sbom_max_age = image_sbom_max_age
         self.host_history = host_history
         self.intel_engine = intel_engine
@@ -170,6 +172,7 @@ class DetectionPipeline:
     def run_scan(self) -> ScanResult:
         with self._run(JOB_SCAN) as result:
             now = utc_now()
+            self.services = self._load_services()
             desired: dict[tuple[str, str, str], Desired] = {}
             in_use: list[tuple[str, Component, str]] = []
             exceptions = ExceptionStore(self.engine).active(now)

@@ -90,7 +90,7 @@ def setup(intel_env, tmp_path):  # noqa: F811
         return DetectionPipeline(
             make_engine(paths.sqlite_path("detection")),
             make_engine(paths.sqlite_path("intel"), read_only=True),
-            paths, repo, services,
+            paths, repo, lambda: services,
         )
 
     return make, repo, osv, intel
@@ -103,6 +103,36 @@ def q(p: DetectionPipeline, sql: str) -> list[tuple]:
 
 def events(p: DetectionPipeline) -> list[tuple[str, dict]]:
     return [(t, json.loads(b)) for t, b in q(p, "SELECT type, payload FROM events ORDER BY seq")]
+
+
+def test_scan_rereads_services_every_time(setup):
+    """常駐中に services.yaml が変わったら、再起動しなくても次の照合から使う。"""
+    make, *_ = setup
+    p = make()
+    services = p._load_services()
+    assert p.run_scan().services == 2
+    p._load_services = lambda: services[:1]
+    assert p.run_scan().services == 1
+    p._load_services = lambda: services
+    assert p.run_scan().services == 2
+
+
+def test_unreadable_services_fail_the_scan_and_keep_findings(setup):
+    make, *_ = setup
+    p = make()
+    p.run_scan()
+    before = q(p, "SELECT finding_id, state FROM findings ORDER BY 1")
+
+    def broken():
+        raise ValueError("bad yaml")
+
+    good, p._load_services = p._load_services, broken
+    with pytest.raises(ValueError, match="bad yaml"):
+        p.run_scan()
+    assert q(p, "SELECT finding_id, state FROM findings ORDER BY 1") == before
+    assert q(p, "SELECT COUNT(*) FROM scan_runs WHERE status = 'failed'") == [(1,)]
+    p._load_services = good
+    assert p.run_scan().services == 2
 
 
 def test_scan_opens_findings_with_priority(setup):
@@ -193,7 +223,7 @@ def image_setup(intel_env, setup):  # noqa: F811
         return DetectionPipeline(
             make_engine(paths.sqlite_path("detection")),
             make_engine(paths.sqlite_path("intel"), read_only=True),
-            paths, repo, services,
+            paths, repo, lambda: services,
         )
 
     return make, paths
