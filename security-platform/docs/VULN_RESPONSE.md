@@ -411,6 +411,7 @@ KEV にだけ載っている CVE (主に製品の脆弱性) は、パッケー�
 ## A2 の照合 (lockfile・本番イメージ・開発 PC)
 
 `detection` サービスが 1 時間ごとに `config/services.yaml` の全サービスを照合する (`src/detection/`)。
+`services.yaml` は照合のたびに読み直すので、main の変更は写しが更新された次の照合から効く (再起動は要らない)。
 照合するモノレポは手元の作業コピーではなく、remediation が 10 分ごとに更新する origin/main の写し
 (`data/remediation/main`) にする。手元がブランチや古い main のままでも照合が main (= 本番) とずれず、
 自動改修の PR がマージされれば次の照合で Finding が閉じる。コンテナは外部と通信しない (`network_mode: none`)。

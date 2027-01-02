@@ -248,8 +248,9 @@ def test_container_checks(notify, intel_env, tmp_path):  # noqa: F811
     _, make_detection, *_ = notify
     paths, now = intel_env[3], utc_now()
     detection = make_detection()
-    detection.services = [*detection.services, Service(
+    services = [*detection._load_services(), Service(
         id="web", path="web/", exposure="external", deployed=True, containers=("web/*",))]
+    detection._load_services = lambda: services
 
     def checks(age: timedelta = timedelta(0)) -> dict[str, bool]:
         return {c.key: c.ok for c in container_checks(
