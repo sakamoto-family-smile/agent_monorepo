@@ -75,3 +75,32 @@ def test_concurrent_build_is_refused(monkeypatch, paths):
     fake_dbt(monkeypatch)
     with writer_lock(paths.root, "analytics"), pytest.raises(WriterBusy):
         build_mod.build(paths)
+
+
+def test_leftovers_of_a_killed_build_are_removed(monkeypatch, paths):
+    """落ちた build は DB・WAL のほか、DuckDB の書き出しフォルダ (.tmp) も残す。次の build が片付けて進む。"""
+    fake_dbt(monkeypatch)
+    paths.root.mkdir(parents=True)
+    old = paths.root / f"{build_mod.BUILD_PREFIX}dead.duckdb"
+    old.write_bytes(b"x")
+    old.with_name(old.name + ".wal").write_bytes(b"x")
+    spill = old.with_name(old.name + ".tmp")
+    spill.mkdir()
+    (spill / "duckdb_temp_0.block").write_bytes(b"x")
+    assert build_mod.build(paths).exists()
+    assert not list(paths.root.glob(f"{build_mod.BUILD_PREFIX}*"))
+
+
+def test_failed_build_removes_its_spill_directory(monkeypatch, paths):
+    fake_dbt(monkeypatch)
+    build_mod.build(paths)
+
+    def run(cmd, env, check):
+        (paths.root / (env["SEC_DUCKDB_PATH"] + ".tmp")).mkdir()
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(build_mod.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        build_mod.build(paths)
+    assert not list(paths.root.glob(f"{build_mod.BUILD_PREFIX}*"))
+    assert paths.duckdb_path.exists()

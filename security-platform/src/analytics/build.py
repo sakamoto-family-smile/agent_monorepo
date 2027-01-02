@@ -41,9 +41,12 @@ def _dbt_executable() -> str:
     return found
 
 
-def _remove(path: Path) -> None:
-    for p in (path, path.with_name(path.name + ".wal")):
-        if p.exists():
+def _remove_builds(directory: Path) -> None:
+    """途中の DB を消す。``.wal`` と、DuckDB がメモリに載らない分を書き出すフォルダ (``.tmp``) も一緒に消す。"""
+    for p in directory.glob(f"{BUILD_PREFIX}*.duckdb*"):
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
             p.unlink()
 
 
@@ -80,8 +83,7 @@ def _build(paths: DataPaths, extra_args: list[str] | None) -> Path:
         if not paths.sqlite_path(name).exists():
             upgrade(name, paths)
     final = paths.duckdb_path
-    for stale in final.parent.glob(f"{BUILD_PREFIX}*.duckdb*"):  # 前回途中で落ちた分
-        stale.unlink()
+    _remove_builds(final.parent)  # 前回途中で落ちた分
     tmp = final.with_name(f"{BUILD_PREFIX}{uuid.uuid4().hex[:12]}.duckdb")
     if final.exists():
         shutil.copy2(final, tmp)
@@ -100,7 +102,7 @@ def _build(paths: DataPaths, extra_args: list[str] | None) -> Path:
     try:
         subprocess.run(cmd, env=env, check=True)  # nosec B603
     except subprocess.CalledProcessError:
-        _remove(tmp)
+        _remove_builds(final.parent)
         raise
     os.replace(tmp, final)
     (paths.root / SUCCESS_MARKER).touch()

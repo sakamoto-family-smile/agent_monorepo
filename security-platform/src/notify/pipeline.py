@@ -35,6 +35,7 @@ from . import remediation as remediation_msg
 from .channels import GitHubIssues, LineChannel
 from .health import (
     Check,
+    analytics_checks,
     brief_checks,
     container_checks,
     detection_checks,
@@ -68,6 +69,7 @@ class NotifySettings:
     host_max_age: timedelta = timedelta(hours=48)
     container_max_age: timedelta = timedelta(hours=3)
     mirror_interval: timedelta = timedelta(minutes=10)
+    analytics_interval: timedelta = timedelta(hours=1)
     news_config: news.NewsConfig | None = None  # None なら重大ニュースを送らない
     news_daily_limit: int = 8
     news_weekly: bool = False  # 週次の Issue を作るか (news_config も要る)
@@ -86,6 +88,7 @@ class NotifyPipeline:
         sbom_dir: Path, line: LineChannel, github: GitHubIssues, cfg: NotifySettings,
         hosts_dir: Path | None = None, llm_state_dir: Path | None = None,
         remediation: Callable[[], Engine | None] | None = None,
+        analytics_last: Callable[[], datetime | None] | None = None,
     ) -> None:
         self.engine = engine
         self._detection = detection  # 読み取り専用。まだ無ければ None (起動順に依存しない)
@@ -94,6 +97,7 @@ class NotifyPipeline:
         self.hosts_dir = hosts_dir
         self.llm_state_dir = llm_state_dir
         self._remediation = remediation
+        self._analytics_last = analytics_last  # 分析 DB の最終成功。渡さなければ監視しない
         self.line = line
         self.github = github
         self.cfg = cfg
@@ -234,7 +238,9 @@ class NotifyPipeline:
             intel, self.llm_state_dir, now) + brief_checks(intel, now) + detection_checks(
             self._detection(), self.cfg.scan_interval, self.sbom_dir, self.cfg.sbom_max_age, now) + container_checks(
             self._detection(), self.sbom_dir, self.cfg.container_max_age, now) + hosts \
-            + (remediation_checks(self._remediation(), self.cfg.mirror_interval, now) if self._remediation else [])
+            + (remediation_checks(self._remediation(), self.cfg.mirror_interval, now) if self._remediation else []) \
+            + (analytics_checks(self._analytics_last(), self.cfg.analytics_interval, now)
+               if self._analytics_last else [])
 
     def run_health(self) -> None:
         with self._run(JOB_HEALTH) as detail:

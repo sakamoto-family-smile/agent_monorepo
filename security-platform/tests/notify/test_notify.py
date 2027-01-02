@@ -269,3 +269,14 @@ def test_container_checks(notify, intel_env, tmp_path):  # noqa: F811
     assert checks(timedelta(hours=4))["containers:sbom"] is False
     manifest("web/app", "other/app", errors=("web/db",))
     assert checks() == {"containers:sbom": True, "containers:unscanned": False, "containers:unregistered": False}
+
+
+def test_analytics_check_alerts_when_builds_stop(notify):
+    make, _, _, _ = notify
+    p = make()
+    now = utc_now()
+    assert not any(c.key == "analytics:build" for c in p.checks(now))  # 渡さなければ監視しない
+    for last, ok in ((now - timedelta(hours=2), True), (now - timedelta(hours=4), False), (None, False)):
+        p._analytics_last = lambda last=last: last
+        [c] = [c for c in p.checks(now) if c.key == "analytics:build"]
+        assert c.ok is ok
