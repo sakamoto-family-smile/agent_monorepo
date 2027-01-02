@@ -397,6 +397,8 @@ OSV レコードを CVE 番号で 1 件の Advisory にまとめる (`src/intel/
 `Important:` 等から補う) で決める。どちらも無いときは `upstream` に挙がった Advisory 自身の深刻度の
 最大を引き継ぐ (Chainguard・Wolfi の CVE なしレコード、USN・DSA などのまとめ告知)。引き継ぎは 1 段だけで、
 upstream 側の深刻度が変わったら引き継いでいる Advisory も再集計する。`cvss_score` は自分のものだけを持つ。
+最大値で決めるので、内容に関係なく高い点を付ける情報源 (`src/intel/rollup.py` の `FALLBACK_SOURCES`) は、
+他の情報源に評価が無いときだけ使う。
 
 KEV・EPSS は Advisory 行に持たず、`v_advisories` ビューで含む CVE から都度引く。
 KEV にだけ載っている CVE (主に製品の脆弱性) は、パッケージ情報の無い Advisory として作る。

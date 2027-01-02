@@ -8,6 +8,9 @@ KEV・EPSS は v_advisories ビューで都度結合するため、ここでは�
 upstream (派生元) の Advisory 自身の深刻度を引き継ぐ。Chainguard・Wolfi の CVE なし
 レコード (upstream が GHSA・GO) や、USN・DSA などのまとめ告知 (upstream が CVE) が対象。
 引き継ぐのは 1 段だけで、upstream 側が引き継いだ値は使わない (循環しても値が残らない)。
+
+FALLBACK_SOURCES の評価は、他の情報源に評価が無いときだけ使う。最大値で集計するので、
+内容に関係なく高い点を付ける情報源が 1 つあると、全体がそこまで上がってしまう。
 """
 from __future__ import annotations
 
@@ -22,6 +25,8 @@ from .osv_record import is_cve
 
 SUMMARY_PREFERENCE = ("GHSA", "PYSEC", "GO", "RUSTSEC", "CVE")
 SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "MODERATE": 2, "LOW": 1}
+# 他のどの情報源も Critical としないものを単独で Critical にする割合が、他の情報源より大幅に高い
+FALLBACK_SOURCES = frozenset({"CLEANSTART"})
 # OSV の malicious-packages (MAL-) は脆弱性ではなく悪性パッケージの報告で、CVSS を持たない
 MALICIOUS_PREFIX = "MAL-"
 
@@ -84,10 +89,26 @@ def _max_label(labels: list[str | None]) -> str | None:
     return "MEDIUM" if top == "MODERATE" else top
 
 
-def _severity_of(rows: list[tuple[float | None, str | None]]) -> str | None:
-    """(cvss_score, severity_label) の行の深刻度。最大の CVSS を優先し、無ければラベルの最大。"""
-    scores = [score for score, _ in rows if score is not None]
-    return severity_from_score(max(scores) if scores else None) or _max_label([lbl for _, lbl in rows])
+@dataclass(frozen=True)
+class Rating:
+    """レコード 1 件の深刻度の評価。"""
+
+    source: str  # db_prefix
+    score: float | None
+    vector: str | None
+    label: str | None
+
+
+def _trusted(ratings: list[Rating]) -> list[Rating]:
+    """評価のあるもの。FALLBACK_SOURCES は、他に評価が無いときだけ含める。"""
+    rated = [r for r in ratings if r.score is not None or (r.label or "").upper() in SEVERITY_ORDER]
+    return [r for r in rated if r.source not in FALLBACK_SOURCES] or rated
+
+
+def _severity_of(ratings: list[Rating]) -> str | None:
+    """最大の CVSS を優先し、無ければラベルの最大。"""
+    scores = [r.score for r in ratings if r.score is not None]
+    return severity_from_score(max(scores) if scores else None) or _max_label([r.label for r in ratings])
 
 
 # advisory_id のレコードが upstream に挙げる ID を、レコード ID としても Advisory ID (CVE 番号) としても引く
@@ -100,15 +121,14 @@ _UPSTREAM_RECORDS = text(
       SELECT alias AS advisory_id FROM ups
       UNION SELECT u.advisory_id FROM osv_records u JOIN ups ON u.record_id = ups.alias
     )
-    SELECT t.cvss_score, t.severity_label FROM osv_records t
+    SELECT t.db_prefix, t.cvss_score, t.cvss_vector, t.severity_label FROM osv_records t
     WHERE t.advisory_id IN (SELECT advisory_id FROM targets) AND t.advisory_id != :a
     """
 )
 
 
 def _upstream_severity(conn: Connection, advisory_id: str) -> str | None:
-    rows = [(r[0], r[1]) for r in conn.execute(_UPSTREAM_RECORDS, {"a": advisory_id}).all()]
-    return _severity_of(rows)
+    return _severity_of(_trusted([Rating(*r) for r in conn.execute(_UPSTREAM_RECORDS, {"a": advisory_id}).all()]))
 
 
 def mark_upstream_dependents(conn: Connection, advisory_id: str) -> None:
@@ -152,9 +172,10 @@ def _from_records(conn: Connection, advisory_id: str) -> AdvisoryState | None:
     ).all()
     pkgs = sorted({purl or f"{eco}:{name}" for eco, name, purl, _, _, _ in affected})
     fixed = [f"{eco}:{name}@{v}" for eco, name, _, _, fx, _ in affected for v in json.loads(fx)]
-    scored = [(r[3], r[4]) for r in recs if r[3] is not None]
+    ratings = _trusted([Rating(r[1], r[3], r[4], r[5]) for r in recs])
+    scored = [(r.score, r.vector) for r in ratings if r.score is not None]
     score, vector = max(scored, key=lambda t: t[0]) if scored else (None, None)
-    severity = _severity_of([(r[3], r[5]) for r in recs]) or _upstream_severity(conn, advisory_id)
+    severity = _severity_of(ratings) or _upstream_severity(conn, advisory_id)
     published = [r[7] for r in recs if r[7]]
     modified = [r[8] for r in recs if r[8]]
     return AdvisoryState(

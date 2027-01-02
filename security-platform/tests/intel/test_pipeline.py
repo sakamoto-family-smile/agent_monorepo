@@ -235,6 +235,55 @@ def test_severity_inherited_from_upstream(env):
     }
 
 
+NO_IMPACT_BUT_AVAILABILITY = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"  # 7.5
+
+
+def cleanstart(cve: str) -> dict[str, Any]:
+    return {
+        "id": f"CLEANSTART-{cve}", "modified": "2026-10-01T00:00:00Z", "upstream": [cve], "aliases": [cve],
+        "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],  # 9.8
+        "affected": [{"package": {"ecosystem": "CleanStart", "name": "examplelib"}, "ranges": []}],
+    }
+
+
+def test_fallback_source_does_not_raise_severity(env):
+    """CLEANSTART の点数は、他の情報源に評価 (点数かラベル) が無いときだけ使う。"""
+    pipeline, osv, _, _ = env
+    scored = ghsa() | {"severity": [{"type": "CVSS_V3", "score": NO_IMPACT_BUT_AVAILABILITY}]}
+    labelled = {"id": "GHSA-llll-llll-llll", "modified": "2026-10-01T00:00:00Z", "aliases": ["CVE-2026-7001"],
+                "database_specific": {"severity": "MODERATE"}, "affected": []}
+    osv.zips["PyPI"] = [scored, labelled]
+    osv.zips["CleanStart"] = [cleanstart("CVE-2026-1111"), cleanstart("CVE-2026-7001"), cleanstart("CVE-2026-7002")]
+    pipeline.bootstrap()
+    rows = {r[0]: r[1:] for r in q(pipeline, "SELECT advisory_id, cvss_score, severity FROM advisories "
+                                             "WHERE advisory_id LIKE 'CVE-2026-7%' OR advisory_id = 'CVE-2026-1111'")}
+    assert rows == {
+        "CVE-2026-1111": (7.5, "HIGH"),
+        "CVE-2026-7001": (None, "MEDIUM"),
+        "CVE-2026-7002": (9.8, "CRITICAL"),  # 他に評価が無い
+    }
+
+
+def test_migration_0011_requeues_advisories_scored_by_fallback_source(env):
+    from alembic import command
+
+    from src.common.migrate import alembic_config, upgrade
+
+    pipeline, osv, _, paths = env
+    osv.zips["PyPI"] = [ghsa() | {"severity": [{"type": "CVSS_V3", "score": NO_IMPACT_BUT_AVAILABILITY}]}]
+    osv.zips["CleanStart"] = [cleanstart("CVE-2026-1111")]
+    pipeline.bootstrap()
+    command.downgrade(alembic_config("intel", paths), "0010")
+    with pipeline.engine.begin() as conn:  # 以前の集計結果
+        conn.execute(text("UPDATE advisories SET severity = 'CRITICAL', cvss_score = 9.8 "
+                          "WHERE advisory_id = 'CVE-2026-1111'"))
+    upgrade("intel", paths)
+    assert q(pipeline, "SELECT advisory_id FROM advisories_dirty") == [("CVE-2026-1111",)]
+    pipeline.run_osv_incremental()
+    assert q(pipeline, "SELECT severity, cvss_score FROM advisories WHERE advisory_id = 'CVE-2026-1111'") == [
+        ("HIGH", 7.5)]
+
+
 def test_upstream_severity_change_propagates(env):
     """upstream 側の深刻度が後から変わったら、引き継いでいる Advisory も再集計してイベントを出す。"""
     pipeline, osv, _, _ = env
